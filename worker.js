@@ -1,130 +1,141 @@
 /**
- * AbsloCheck — Cloudflare Worker (ES module)
- * ==========================================
+ * AbsloCheck — Cloudflare Worker (ES module, single file)
+ * =======================================================
+ * Backend for https://check.abslorank.top/ (static site on GitHub Pages).
+ * Holds the Tavily key, enforces FREE-ONLY quotas, optionally verifies
+ * Turnstile, fetches public pages for comparison (SSRF-guarded) and
+ * optionally calls Workers AI for paraphrasing.
  *
- * Purpose
- * -------
- * Small backend for the AbsloCheck plagiarism-checker site. The static site
- * itself runs on GitHub Pages; this Worker exists only for the jobs a static
- * page cannot do safely: holding the search API key, enforcing free-tier
- * quotas, verifying Turnstile, fetching a public page for comparison without
- * SSRF exposure, and (optionally) calling Workers AI for paraphrasing.
+ * Endpoints (response shapes are what assets/checker.js + tools.js read)
+ *   GET  /health      -> { ok, service, searchConfigured, aiConfigured,
+ *                          freeOnly, quotaBackend, turnstileConfigured }
+ *   POST /search      -> { phrases[<=6], scanId?, scanUnits?, turnstileToken? }
+ *                        { results:[{title,url,content,phrase}],
+ *                          creditsUsed, cached, cachedPhrases, failedPhrases? }
+ *   POST /fetch-url   -> { url }  { title, url, text } (<=20k chars)
+ *   POST /paraphrase  -> { text } { paraphrase, text, model } or 501 disabled
+ *   Errors            -> { error, code, resetAt?, providerStatus? }
  *
- * Endpoints
- * ---------
- *   GET  /health      -> { ok, service, searchConfigured, aiConfigured }
- *   POST /search      -> { phrases: [..max 6], turnstileToken? }
- *                        returns { results: [{title,url,content,phrase}],
- *                                  creditsUsed, cached }
- *   POST /fetch-url   -> { url }  returns { title, url, text } (<= 20k chars)
- *   POST /paraphrase  -> { text } returns { paraphrase, model } or 501
+ * FREE-ONLY: there is no paid provider, no pay-as-you-go fallback and no
+ * code path that spends money. When a free cap is hit the endpoint stops
+ * with a clear 429 + reset time; Compare/Manual/Academic (browser-side)
+ * keep working. FREE_ONLY defaults to true; setting it to "false" only
+ * changes the /health label — the caps below still apply because no paid
+ * path exists in this file.
  *
- * Deployment summary
- * ------------------
- *   1. Create a KV namespace and bind it as RATE_KV (required for /search —
- *      without it /search returns 503 rather than running unprotected).
- *   2. Set the Tavily secret:        wrangler secret put TAVILY_API_KEY
- *   3. (Optional) Turnstile secret:  wrangler secret put TURNSTILE_SECRET
- *   4. (Optional) Bind Workers AI as AI for /paraphrase.
- *   5. Deploy:                       wrangler deploy
- *      Route it on e.g. api.check.abslorank.top or a workers.dev subdomain,
- *      and point the site's config at that base URL.
+ * Quota storage — atomic first, KV fallback, fail closed
+ * -------------------------------------------------------
+ * If a Durable Object binding named QUOTA_DO is present, all counters live
+ * in ONE QuotaDurableObject instance (exported below) and every reserve /
+ * settle runs inside a storage transaction: check-and-increment is atomic,
+ * so concurrent scans cannot overspend the Tavily free allowance.
+ * If QUOTA_DO is absent, RATE_KV is used instead: counters are reserved
+ * (incremented) BEFORE any provider call and refunded for failed searches.
+ * KV is eventually consistent, so that path is best-effort/conservative,
+ * not atomic — the monthly cap (900) keeps margin under Tavily's 1,000.
+ * If neither store is bound, or a store read/write fails, paid-quota
+ * endpoints fail closed with 503 quota_unverifiable and NO provider call
+ * is made. Quota is never "assumed OK".
  *
- *   Example wrangler.toml fragments:
- *     [[kv_namespaces]]
- *     binding = "RATE_KV"
- *     id = "<your-kv-namespace-id>"
+ * IMPORTANT — dashboard paste-deploy and Durable Objects:
+ * Pasting this file into the dashboard code editor deploys the code, and
+ * the exported QuotaDurableObject class is harmless while unbound (the
+ * Worker then uses RATE_KV). But the dashboard editor cannot PROVISION a
+ * new Durable Object namespace: creating the class requires a Wrangler
+ * config declaration (`exports` with storage:"sqlite", or the legacy
+ * `migrations` new_sqlite_classes) at deploy time. The dashboard Bindings
+ * UI can only bind a namespace that already exists. See README.md for the
+ * exact wrangler.toml. Workers Free supports SQLite-backed DOs only.
  *
- *     [ai]
- *     binding = "AI"
+ * Bindings / vars / secrets (secrets ONLY via env, never in code)
+ *   RATE_KV      KV   required unless QUOTA_DO is bound (quota fallback)
+ *   QUOTA_DO     DO   optional, preferred atomic quota (class below)
+ *   AI           AI   optional Workers AI binding (/paraphrase)
+ *   TAVILY_API_KEY   secret, required for /search
+ *   TURNSTILE_SECRET secret, optional; if set /search needs a valid token
+ *   ALLOWED_ORIGIN   var, comma list, default https://check.abslorank.top
+ *   SEARCH_PROVIDER  var, only "tavily" is implemented
+ *   FREE_ONLY        var, default "true"
+ *   DAILY_SCANS_PER_VISITOR var, default 2    (UTC day)
+ *   SITE_DAILY_SCAN_CAP     var, default 10   (UTC day, whole site)
+ *   MONTHLY_CREDIT_CAP      var, default 900  (UTC month, Tavily credits)
+ *   PARAPHRASE_DAILY_PER_VISITOR var, default 5
+ *   PARAPHRASE_SITE_DAILY_CAP    var, default 50
+ *   FETCH_DAILY_PER_VISITOR      var, default 20
+ *   FETCH_SITE_DAILY_CAP         var, default 200
+ *   AI_MODEL     var, default @cf/meta/llama-3.1-8b-instruct-fp8-fast
+ *                (@cf/meta/llama-3.1-8b-instruct was deprecated 2026-05-30;
+ *                 known-deprecated values are replaced by the default)
  *
- *     [vars]
- *     ALLOWED_ORIGIN = "https://check.abslorank.top"
- *     SEARCH_PROVIDER = "tavily"
- *     DAILY_SCANS_PER_VISITOR = "2"
- *     SITE_DAILY_SCAN_CAP = "10"
- *     MONTHLY_CREDIT_CAP = "900"
- *
- * Environment variables / bindings (secrets ONLY via env, never in code)
- * ----------------------------------------------------------------------
- *   TAVILY_API_KEY         secret  Tavily API key (required for /search).
- *   TURNSTILE_SECRET       secret  Optional. If set, /search requires a valid
- *                                  turnstileToken; if unset, check is skipped.
- *   RATE_KV                KV      Required for /search quota protection.
- *   AI                     AI      Optional Workers AI binding (/paraphrase).
- *   ALLOWED_ORIGIN         var     Comma-separated CORS allow-list.
- *                                  Default "https://check.abslorank.top".
- *   SEARCH_PROVIDER        var     "tavily" (default). "serper"/"brave" are
- *                                  stubs, not implemented.
- *   DAILY_SCANS_PER_VISITOR var    Web scans per visitor per UTC day.
- *                                  Default 2.
- *   MONTHLY_CREDIT_CAP     var     Max uncached Tavily searches per UTC month
- *                                  across the whole site. Default 900.
- *   AI_MODEL               var     Optional override for the Workers AI model.
- *                                  Default "@cf/meta/llama-3.1-8b-instruct".
- *
- * Free limits this design is built around (verified 30 Dec 2026)
- * --------------------------------------------------------------
- *   - Tavily free tier: 1,000 credits/month. One basic search = 1 credit,
- *     so a 6-phrase scan can cost up to 6 credits. The 900-credit monthly
- *     cap keeps a safety margin under the free allowance, and the 7-day
- *     Cache API cache means repeat phrases cost 0 credits.
- *   - Cloudflare Workers free tier: 100,000 requests/day.
- *   - Cloudflare KV free tier: 1,000 writes/day (and 100k reads/day).
- *     Each /search performs 2 KV writes (daily counter + monthly counter),
- *     so KV writes — not Worker requests — are the practical ceiling at
- *     roughly 500 scans/day. The per-visitor daily limit keeps normal use
- *     far below that.
- *
- * Privacy / safety notes
- * ----------------------
- *   - Visitor IPs are SHA-256 hashed before use as KV keys; raw IPs are
- *     never stored.
- *   - /fetch-url is SSRF-guarded (see validatePublicUrl). Note the residual
- *     DNS-rebinding limitation: a public hostname that resolves to a private
- *     address cannot be detected from inside a Worker (no DNS resolution API
- *     is exposed, and Cloudflare's fetch layer applies its own protections).
- *     Literal private/reserved IPs and known metadata hostnames are blocked.
- *   - Testable in Node 18+: no top-level Cloudflare-only calls; every use of
- *     the Cache API is guarded so the module imports cleanly outside Workers.
+ * Privacy: IPs are SHA-256 hashed before use in any key; raw IPs and the
+ * provider response body are never stored or echoed. Provider failures
+ * surface only a code + HTTP status so a bad key (401/403) is diagnosable
+ * without leaking account details.
+ * Node 18+ importable for tests: no top-level Cloudflare-only calls, the
+ * DO class does not import "cloudflare:workers", Cache API use is guarded.
  */
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
 
 const SERVICE_NAME = "absloCheck-worker";
 const DEFAULT_ALLOWED_ORIGIN = "https://check.abslorank.top";
-const DEFAULT_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const DEFAULT_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8-fast";
+const DEPRECATED_AI_MODELS = new Set([
+  "@cf/meta/llama-3.1-8b-instruct",
+  "@cf/meta/llama-3.1-8b-instruct-awq",
+  "@cf/meta/llama-3.1-8b-instruct-fp8",
+  "@cf/meta/llama-3.2-1b-instruct",
+  "@cf/meta/llama-3.2-3b-instruct",
+  "@cf/meta/llama-3-8b-instruct",
+  "@cf/meta/llama-3-8b-instruct-awq",
+]);
 const TAVILY_SEARCH_URL = "https://api.tavily.com/search";
 const TURNSTILE_VERIFY_URL =
   "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 const MAX_PHRASES = 6;
 const MAX_PHRASE_LENGTH = 500;
-const MAX_PARAPHRASE_LENGTH = 10000;
-const MAX_FETCH_BYTES = 1.5 * 1024 * 1024; // 1.5 MB
+const MAX_PARAPHRASE_LENGTH = 4000; // tools.js already slices to 4000
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_FETCH_BYTES = 1.5 * 1024 * 1024;
 const MAX_FETCH_TEXT_CHARS = 20000;
 const MAX_REDIRECTS = 3;
 const FETCH_TIMEOUT_MS = 10000;
-const CACHE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const SEARCH_TIMEOUT_MS = 15000;
+const TURNSTILE_TIMEOUT_MS = 8000;
+const AI_TIMEOUT_MS = 30000;
+const CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
 
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------- helpers
 
-/** Error carrying an HTTP status and a machine-readable code. */
 class HttpError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, extra = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    Object.assign(this, extra); // resetAt / providerStatus when relevant
   }
 }
 
-function parsePositiveInt(value, fallback) {
+function parsePositiveInt(value, fallback, max = 1000000) {
   const n = Number.parseInt(value, 10);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+  return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback;
+}
+
+function freeOnly(env) {
+  return String(env.FREE_ONLY ?? "true").trim().toLowerCase() !== "false";
+}
+
+/** Normalise a pasted secret: trim, drop wrapping quotes, a leading
+ *  "Bearer ", and any internal whitespace/newlines from copy-paste. */
+function cleanSecret(value) {
+  if (typeof value !== "string") return "";
+  let v = value.trim();
+  for (let i = 0; i < 3; i += 1) {
+    const unquoted = v.replace(/^["'](.*)["']$/s, "$1").trim();
+    if (unquoted === v) break;
+    v = unquoted;
+  }
+  v = v.replace(/^Bearer\s+/i, "");
+  return v.replace(/\s+/g, "");
 }
 
 function allowedOrigins(env) {
@@ -132,26 +143,16 @@ function allowedOrigins(env) {
     typeof env.ALLOWED_ORIGIN === "string" && env.ALLOWED_ORIGIN.trim()
       ? env.ALLOWED_ORIGIN
       : DEFAULT_ALLOWED_ORIGIN;
-  return raw
-    .split(",")
-    .map((origin) => origin.trim().replace(/\/+$/, ""))
-    .filter(Boolean);
+  return raw.split(",").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean);
 }
 
-/**
- * CORS decision for a request.
- * - No Origin header (curl, health checks, same-origin): allowed, no ACAO.
- * - Origin in the allow-list: allowed, echo that exact origin.
- * - Anything else: rejected with 403 by the caller.
- */
 function corsDecision(request, env) {
   const origin = request.headers.get("Origin");
   if (!origin) return { allowed: true, origin: null };
   const normalized = origin.trim().replace(/\/+$/, "");
-  if (allowedOrigins(env).includes(normalized)) {
-    return { allowed: true, origin: normalized };
-  }
-  return { allowed: false, origin: null };
+  return allowedOrigins(env).includes(normalized)
+    ? { allowed: true, origin: normalized }
+    : { allowed: false, origin: null };
 }
 
 function corsHeaders(origin) {
@@ -165,88 +166,381 @@ function corsHeaders(origin) {
   };
 }
 
-function jsonResponse(body, status, origin) {
+function jsonResponse(body, status, origin, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       ...corsHeaders(origin),
+      ...extraHeaders,
     },
   });
 }
 
 function errorResponse(error, origin) {
   if (error instanceof HttpError) {
-    return jsonResponse(
-      { error: error.message, code: error.code },
-      error.status,
-      origin,
-    );
+    const body = { error: error.message, code: error.code };
+    if (error.resetAt) body.resetAt = error.resetAt;
+    if (error.providerStatus) body.providerStatus = error.providerStatus;
+    const headers = error.retryAfter
+      ? { "Retry-After": String(error.retryAfter) }
+      : {};
+    return jsonResponse(body, error.status, origin, headers);
   }
   return jsonResponse(
-    { error: "Internal server error.", code: "internal_error" },
-    500,
-    origin,
-  );
+    { error: "Internal server error.", code: "internal_error" }, 500, origin);
 }
 
 async function readJsonBody(request) {
-  try {
-    const body = await request.json();
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      throw new Error("not an object");
-    }
-    return body;
-  } catch {
+  const type = (request.headers.get("Content-Type") || "")
+    .split(";")[0].trim().toLowerCase();
+  if (type && type !== "application/json") {
+    throw new HttpError(415, "unsupported_content_type",
+      "Request body must be application/json.");
+  }
+  const declared = Number.parseInt(request.headers.get("Content-Length"), 10);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    throw new HttpError(413, "body_too_large", "Request body is too large.");
+  }
+  let text;
+  try { text = await request.text(); } catch {
+    throw new HttpError(400, "invalid_json", "Request body could not be read.");
+  }
+  if (text.length > MAX_BODY_BYTES) {
+    throw new HttpError(413, "body_too_large", "Request body is too large.");
+  }
+  let body;
+  try { body = JSON.parse(text); } catch {
     throw new HttpError(400, "invalid_json", "Request body must be a JSON object.");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "invalid_json", "Request body must be a JSON object.");
+  }
+  return body;
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Only CF-Connecting-IP is trusted (Cloudflare sets it; X-Forwarded-For is
+ *  spoofable on a workers.dev URL). Absent header = one shared bucket,
+ *  which fails conservative rather than letting quotas be bypassed. */
+function clientIp(request) {
+  const cfIp = request.headers.get("CF-Connecting-IP");
+  return cfIp && cfIp.trim() ? cfIp.trim() : "unknown";
+}
+
+function utcDayKey(d) { return d.toISOString().slice(0, 10); }
+function utcMonthKey(d) { return d.toISOString().slice(0, 7); }
+function nextUtcDay(d) {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
+}
+function nextUtcMonth(d) {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+}
+function ttlUntil(date, now, graceSeconds) {
+  return Math.max(60, Math.ceil((date.getTime() - now.getTime()) / 1000) + graceSeconds);
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** SHA-256 hex digest. Used for IP hashing and cache keys. */
-async function sha256Hex(text) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(text),
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+// ------------------------------------------------------------- quota core
+// A reserve request is a plain object so it can cross DO RPC unchanged:
+// { kind:"search"|"paraphrase"|"fetch", ipHash, scanId, scanUnits,
+//   creditsNeeded, limits:{perVisitor, siteDaily, monthlyCredits}, nowIso }
+// Result: { ok:true, unitsToCount } | { ok:false, status, code, message,
+//           resetAt } — errors are values, not throws, because a thrown
+// error loses its fields when it crosses Durable Object RPC.
+
+function quotaKeys(req, now) {
+  const day = utcDayKey(now);
+  if (req.kind === "search") {
+    return {
+      visitor: `scan:${day}:${req.ipHash}`,
+      site: `site-scans:${day}`,
+      monthly: `credits:${utcMonthKey(now)}`,
+      // scanSeen is bound to the visitor: another visitor reusing the same
+      // scanId can never ride on (or burn) this visitor's counted scan.
+      scanSeen: req.scanId ? `scanid:${day}:${req.ipHash}:${req.scanId}` : null,
+    };
+  }
+  return {
+    visitor: `${req.kind}:${day}:${req.ipHash}`,
+    site: `site-${req.kind}:${day}`,
+    monthly: null,
+    scanSeen: null,
+  };
 }
 
-function clientIp(request) {
-  const cfIp = request.headers.get("CF-Connecting-IP");
-  if (cfIp) return cfIp.trim();
-  const forwarded = request.headers.get("X-Forwarded-For");
-  if (forwarded) return forwarded.split(",")[0].trim();
-  const realIp = request.headers.get("X-Real-IP");
-  if (realIp) return realIp.trim();
-  return "unknown";
+function quotaDenial(kind, scope, now) {
+  const resetAt = (scope === "monthly" ? nextUtcMonth(now) : nextUtcDay(now))
+    .toISOString();
+  const when = scope === "monthly"
+    ? `next month (resets ${resetAt} UTC)`
+    : `tomorrow (resets ${resetAt} UTC)`;
+  const free = "This is a free-only limit; no paid fallback is used.";
+  if (kind === "search" && scope === "visitor") {
+    return { ok: false, status: 429, code: "daily_limit_reached", resetAt,
+      message: `Daily limit reached: your free web scans for today are used up (long documents count more). Try again ${when}, or use Compare, Manual or Academic mode — they are unlimited. ${free}` };
+  }
+  if (kind === "search" && scope === "site") {
+    return { ok: false, status: 429, code: "site_daily_cap_reached", resetAt,
+      message: `Today's free Web Scan allowance for the whole site is used up, so the monthly quota lasts. Try again ${when}, or use Compare, Manual or Academic mode — they are unaffected. ${free}` };
+  }
+  if (scope === "monthly") {
+    return { ok: false, status: 429, code: "monthly_credit_cap_reached", resetAt,
+      message: `This month's free web-scan allowance is used up. Try again ${when}, or use Compare, Manual or Academic mode. ${free}` };
+  }
+  const label = kind === "paraphrase" ? "AI paraphrase" : "URL import";
+  return { ok: false, status: 429, resetAt,
+    code: scope === "visitor" ? `${kind}_daily_limit_reached` : `${kind}_site_daily_cap_reached`,
+    message: `${label} free allowance for ${scope === "visitor" ? "you" : "the whole site"} is used up for today. Try again ${when}. ${free}` };
 }
 
-// ---------------------------------------------------------------------------
-// Search providers (adapter structure)
-// ---------------------------------------------------------------------------
+/** Pure check shared by DO + KV paths. `values` are current counters. */
+function planReserve(req, values, now) {
+  const unitsToCount = req.kind === "search"
+    ? (values.scanSeen ? 0 : req.scanUnits)
+    : 1;
+  if (unitsToCount > 0 && values.visitor + unitsToCount > req.limits.perVisitor) {
+    return quotaDenial(req.kind, "visitor", now);
+  }
+  if (unitsToCount > 0 && values.site + unitsToCount > req.limits.siteDaily) {
+    return quotaDenial(req.kind, "site", now);
+  }
+  if (req.kind === "search" &&
+      values.monthly + req.creditsNeeded > req.limits.monthlyCredits) {
+    return quotaDenial(req.kind, "monthly", now);
+  }
+  return { ok: true, unitsToCount };
+}
+
+function counterValue(raw) {
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
 /**
- * Tavily provider — implemented.
- * Key: env.TAVILY_API_KEY (secret). One basic search = 1 credit.
+ * Atomic quota Durable Object. One global instance serialises every
+ * reserve/settle, so check-and-increment cannot race. Plain class (no
+ * "cloudflare:workers" import) so this file also imports under Node.
+ * Provisioning needs Wrangler config — see header/README; binding name
+ * QUOTA_DO, class name QuotaDurableObject, SQLite storage.
  */
+export class QuotaDurableObject {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  async reserve(req) {
+    const now = new Date(req.nowIso);
+    const keys = quotaKeys(req, now);
+    return this.ctx.storage.transaction(async (txn) => {
+      const values = {
+        visitor: counterValue(await txn.get(keys.visitor)),
+        site: counterValue(await txn.get(keys.site)),
+        monthly: keys.monthly ? counterValue(await txn.get(keys.monthly)) : 0,
+        scanSeen: keys.scanSeen ? await txn.get(keys.scanSeen) : null,
+      };
+      const plan = planReserve(req, values, now);
+      if (!plan.ok) return plan;
+      if (plan.unitsToCount > 0) {
+        await txn.put(keys.visitor, String(values.visitor + plan.unitsToCount));
+        await txn.put(keys.site, String(values.site + plan.unitsToCount));
+        if (keys.scanSeen) await txn.put(keys.scanSeen, "1");
+      }
+      if (keys.monthly && req.creditsNeeded > 0) {
+        await txn.put(keys.monthly, String(values.monthly + req.creditsNeeded));
+      }
+      return plan;
+    });
+  }
+
+  /** Refund reserved-but-unused Tavily credits (failed searches). */
+  async settle(req) {
+    if (!req.refundCredits) return { ok: true };
+    const now = new Date(req.nowIso);
+    const key = `credits:${utcMonthKey(now)}`;
+    return this.ctx.storage.transaction(async (txn) => {
+      const current = counterValue(await txn.get(key));
+      await txn.put(key, String(Math.max(0, current - req.refundCredits)));
+      return { ok: true };
+    });
+  }
+
+  // fetch() fallback for runtimes/bindings without RPC method access.
+  async fetch(request) {
+    try {
+      const body = await request.json();
+      const result = body.op === "settle"
+        ? await this.settle(body.req)
+        : await this.reserve(body.req);
+      return Response.json(result);
+    } catch {
+      return Response.json({ ok: false, status: 503,
+        code: "quota_unverifiable",
+        message: "Quota could not be verified." }, { status: 503 });
+    }
+  }
+}
+
+function quotaBackend(env) {
+  if (env.QUOTA_DO && (typeof env.QUOTA_DO.getByName === "function" ||
+      typeof env.QUOTA_DO.idFromName === "function")) return "durable-object";
+  if (env.RATE_KV && typeof env.RATE_KV.get === "function" &&
+      typeof env.RATE_KV.put === "function") return "kv";
+  return "none";
+}
+
+function quotaUnverifiable() {
+  return new HttpError(503, "quota_unverifiable",
+    "Free-quota protection could not be verified, so this request was not run (fail closed, nothing was charged). Try again shortly, or use Compare, Manual or Academic mode.");
+}
+
+async function doStub(env) {
+  const ns = env.QUOTA_DO;
+  if (typeof ns.getByName === "function") return ns.getByName("absloCheck-quota-v1");
+  return ns.get(ns.idFromName("absloCheck-quota-v1"));
+}
+
+async function kvReserve(env, req, now) {
+  const keys = quotaKeys(req, now);
+  const [visitor, site, monthly, scanSeen] = await Promise.all([
+    env.RATE_KV.get(keys.visitor),
+    env.RATE_KV.get(keys.site),
+    keys.monthly ? env.RATE_KV.get(keys.monthly) : Promise.resolve(null),
+    keys.scanSeen ? env.RATE_KV.get(keys.scanSeen) : Promise.resolve(null),
+  ]);
+  const values = {
+    visitor: counterValue(visitor), site: counterValue(site),
+    monthly: counterValue(monthly), scanSeen,
+  };
+  const plan = planReserve(req, values, now);
+  if (!plan.ok) return plan;
+  // Reserve BEFORE the provider call. KV is eventually consistent, so a
+  // simultaneous burst can still overshoot slightly; caps keep margin.
+  // A partial write failure leaves counters high (conservative), never low.
+  const dayTtl = ttlUntil(nextUtcDay(now), now, 3600);
+  const writes = [];
+  if (plan.unitsToCount > 0) {
+    writes.push(env.RATE_KV.put(keys.visitor,
+      String(values.visitor + plan.unitsToCount), { expirationTtl: dayTtl }));
+    writes.push(env.RATE_KV.put(keys.site,
+      String(values.site + plan.unitsToCount), { expirationTtl: dayTtl }));
+    if (keys.scanSeen) {
+      writes.push(env.RATE_KV.put(keys.scanSeen, "1", { expirationTtl: dayTtl }));
+    }
+  }
+  if (keys.monthly && req.creditsNeeded > 0) {
+    writes.push(env.RATE_KV.put(keys.monthly,
+      String(values.monthly + req.creditsNeeded),
+      { expirationTtl: ttlUntil(nextUtcMonth(now), now, 86400) }));
+  }
+  await Promise.all(writes);
+  return plan;
+}
+
+async function kvSettle(env, req, now) {
+  if (!req.refundCredits) return;
+  const key = `credits:${utcMonthKey(now)}`;
+  const current = counterValue(await env.RATE_KV.get(key));
+  await env.RATE_KV.put(key,
+    String(Math.max(0, current - req.refundCredits)),
+    { expirationTtl: ttlUntil(nextUtcMonth(now), now, 86400) });
+}
+
+/** Reserve quota or throw. Any store error = fail closed (503). */
+async function reserveQuota(env, req) {
+  const backend = quotaBackend(env);
+  if (backend === "none") {
+    throw new HttpError(503, "quota_not_configured",
+      "This feature is not set up yet: bind RATE_KV (or QUOTA_DO) on the Worker so free-tier quotas can be enforced. Nothing was run or charged.");
+  }
+  let result;
+  try {
+    if (backend === "durable-object") {
+      const stub = await doStub(env);
+      result = typeof stub.reserve === "function"
+        ? await stub.reserve(req)
+        : await (await stub.fetch("https://quota.internal/reserve", {
+            method: "POST", body: JSON.stringify({ op: "reserve", req }),
+          })).json();
+    } else {
+      result = await kvReserve(env, req, new Date(req.nowIso));
+    }
+  } catch {
+    throw quotaUnverifiable();
+  }
+  if (!result || typeof result.ok !== "boolean") throw quotaUnverifiable();
+  if (!result.ok) {
+    throw new HttpError(result.status || 429, result.code || "quota_reached",
+      result.message || "Free allowance used up.", { resetAt: result.resetAt });
+  }
+  return result;
+}
+
+/** Refund unused credits. Failure only over-counts (conservative), so it
+ *  must not turn a completed scan into an error. */
+async function settleQuota(env, refundCredits, now) {
+  if (!refundCredits) return;
+  const req = { refundCredits, nowIso: now.toISOString() };
+  try {
+    if (quotaBackend(env) === "durable-object") {
+      const stub = await doStub(env);
+      if (typeof stub.settle === "function") await stub.settle(req);
+      else await stub.fetch("https://quota.internal/settle", {
+        method: "POST", body: JSON.stringify({ op: "settle", req }) });
+    } else if (quotaBackend(env) === "kv") {
+      await kvSettle(env, req, now);
+    }
+  } catch { /* over-reserved credits stay counted: safe direction */ }
+}
+
+// ---------------------------------------------------------- search (Tavily)
+// Official shape: POST https://api.tavily.com/search, header
+// Authorization: Bearer <key>, JSON { query, search_depth:"basic",
+// max_results, include_answer:false }. Basic search = 1 credit.
+// (api_key in the body also exists in Tavily docs; the Bearer header is
+// the documented primary auth and keeps the key out of request bodies.)
+
+function searchProviderName(env) {
+  const name = typeof env.SEARCH_PROVIDER === "string" && env.SEARCH_PROVIDER.trim()
+    ? env.SEARCH_PROVIDER.trim().toLowerCase() : "tavily";
+  return name;
+}
+
+function searchConfigured(env) {
+  return searchProviderName(env) === "tavily" &&
+    cleanSecret(env.TAVILY_API_KEY).length > 0;
+}
+
 async function searchTavily(env, phrase) {
-  if (!env.TAVILY_API_KEY) {
-    throw new HttpError(
-      503,
-      "search_not_configured",
-      "Search is not configured: set the TAVILY_API_KEY secret on the Worker.",
-    );
+  const key = cleanSecret(env.TAVILY_API_KEY);
+  if (!key) {
+    throw new HttpError(503, "search_not_configured",
+      "Search is not configured: set the TAVILY_API_KEY secret on the Worker.");
   }
   let response;
   try {
-    response = await fetch(TAVILY_SEARCH_URL, {
+    response = await fetchWithTimeout(TAVILY_SEARCH_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${String(env.TAVILY_API_KEY).trim().replace(/^["']|["']$/g, "")}`,
+        Authorization: `Bearer ${key}`,
       },
       body: JSON.stringify({
         query: phrase,
@@ -254,126 +548,76 @@ async function searchTavily(env, phrase) {
         max_results: 5,
         include_answer: false,
       }),
-    });
-  } catch {
-    throw new HttpError(502, "search_provider_unreachable", "Could not reach the search provider.");
-  }
-  if (response.status === 429) {
-    // Tavily free tier: 100 requests/minute account-wide. Tell the client
-    // to back off and retry; never fabricate results.
-    throw new HttpError(
-      429,
-      "search_busy",
-      "Web Scan is busy right now (search rate limit). Retrying shortly; Compare, Manual and Academic modes are unaffected.",
-    );
+    }, SEARCH_TIMEOUT_MS);
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      throw new HttpError(504, "search_provider_timeout",
+        "The search provider timed out. Try again shortly, or use Compare, Manual or Academic mode.");
+    }
+    throw new HttpError(502, "search_provider_unreachable",
+      "Could not reach the search provider. Try again shortly, or use Compare, Manual or Academic mode.");
   }
   if (!response.ok) {
-    // Never echo the provider body back: it may contain account details.
-    throw new HttpError(
-      502,
-      "search_provider_error",
-      `Search provider returned HTTP ${response.status}.`,
-    );
+    // Status only — never echo the provider body (may hold account detail).
+    const status = response.status;
+    if (status === 401 || status === 403) {
+      throw new HttpError(503, "search_provider_auth_failed",
+        `Search provider rejected the API key (HTTP ${status}). The site owner should check the TAVILY_API_KEY secret in the Cloudflare dashboard (no quotes or spaces) and that the Tavily account is active. Compare, Manual and Academic modes are unaffected.`,
+        { providerStatus: status });
+    }
+    if (status === 429) {
+      const retryAfter = Number.parseInt(response.headers.get("Retry-After"), 10);
+      throw new HttpError(429, "search_busy",
+        "Web Scan is busy right now (search provider rate limit, HTTP 429). Retrying shortly; Compare, Manual and Academic modes are unaffected.",
+        { providerStatus: status,
+          retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60 });
+    }
+    if (status === 400 || status === 422) {
+      throw new HttpError(502, "search_provider_bad_request",
+        `Search provider rejected the request shape (HTTP ${status}). Try a shorter scan, or use Compare, Manual or Academic mode.`,
+        { providerStatus: status });
+    }
+    throw new HttpError(502, "search_provider_error",
+      `Search provider returned HTTP ${status}. Try again shortly, or use Compare, Manual or Academic mode.`,
+      { providerStatus: status });
   }
   const data = await response.json().catch(() => null);
-  const results = Array.isArray(data?.results) ? data.results : [];
-  return results
-    .filter((item) => item && typeof item.url === "string")
+  if (!data || !Array.isArray(data.results)) {
+    throw new HttpError(502, "search_provider_error",
+      "Search provider returned an unexpected response shape. Try again shortly.");
+  }
+  return data.results
+    .filter((item) => item && typeof item.url === "string" &&
+      /^https?:\/\//i.test(item.url))
     .map((item) => ({
-      title: typeof item.title === "string" ? item.title : "",
+      title: typeof item.title === "string" ? item.title.slice(0, 300) : "",
       url: item.url,
-      content: typeof item.content === "string" ? item.content : "",
+      content: typeof item.content === "string" ? item.content.slice(0, 2000) : "",
       phrase,
     }));
 }
 
-/**
- * Serper provider — NOT implemented.
- * If added later, its key would come from env.SERPER_API_KEY (a Worker
- * secret set with `wrangler secret put SERPER_API_KEY`), never from code,
- * and it must return the same [{title,url,content,phrase}] shape.
- */
-async function searchSerper(_env, _phrase) {
-  throw new HttpError(
-    501,
-    "search_provider_not_implemented",
-    "The 'serper' search provider is not implemented. Set SEARCH_PROVIDER=tavily.",
-  );
-}
-
-/**
- * Brave provider — NOT implemented.
- * If added later, its key would come from env.BRAVE_API_KEY (a Worker
- * secret set with `wrangler secret put BRAVE_API_KEY`), never from code,
- * and it must return the same [{title,url,content,phrase}] shape.
- */
-async function searchBrave(_env, _phrase) {
-  throw new HttpError(
-    501,
-    "search_provider_not_implemented",
-    "The 'brave' search provider is not implemented. Set SEARCH_PROVIDER=tavily.",
-  );
-}
-
-function searchProviderName(env) {
-  const name =
-    typeof env.SEARCH_PROVIDER === "string" && env.SEARCH_PROVIDER.trim()
-      ? env.SEARCH_PROVIDER.trim().toLowerCase()
-      : "tavily";
-  return name;
-}
-
-function searchConfigured(env) {
-  switch (searchProviderName(env)) {
-    case "tavily":
-      return Boolean(env.TAVILY_API_KEY);
-    case "serper":
-      return Boolean(env.SERPER_API_KEY);
-    case "brave":
-      return Boolean(env.BRAVE_API_KEY);
-    default:
-      return false;
-  }
-}
-
 async function runSearch(env, phrase) {
-  switch (searchProviderName(env)) {
-    case "tavily":
-      return searchTavily(env, phrase);
-    case "serper":
-      return searchSerper(env, phrase);
-    case "brave":
-      return searchBrave(env, phrase);
-    default:
-      throw new HttpError(
-        503,
-        "unknown_search_provider",
-        `Unknown SEARCH_PROVIDER "${searchProviderName(env)}". Use "tavily".`,
-      );
+  if (searchProviderName(env) !== "tavily") {
+    throw new HttpError(503, "unknown_search_provider",
+      `Unknown SEARCH_PROVIDER "${searchProviderName(env)}". Only "tavily" is implemented (free-only; no paid fallback).`);
   }
+  return searchTavily(env, phrase);
 }
 
-// ---------------------------------------------------------------------------
-// Cache API (guarded: absent in Node / local tests)
-// ---------------------------------------------------------------------------
-
+// Cache API (guarded: absent in Node). Repeat phrases cost 0 credits.
 function cacheStore() {
   try {
     if (typeof caches !== "undefined" && caches && caches.default) {
       return caches.default;
     }
-  } catch {
-    // Accessing `caches` can throw in some non-Worker runtimes; ignore.
-  }
+  } catch { /* ignore */ }
   return null;
 }
-
 async function cacheKeyForPhrase(phrase) {
   const hash = await sha256Hex(phrase.trim().toLowerCase());
-  // Fake, non-routable URL used purely as a Cache API key.
   return new Request(`https://absloCheck-cache.internal/search/${hash}`);
 }
-
 async function readCachedResults(phrase) {
   const cache = cacheStore();
   if (!cache) return null;
@@ -382,277 +626,170 @@ async function readCachedResults(phrase) {
     if (!hit) return null;
     const data = await hit.json().catch(() => null);
     return Array.isArray(data?.results) ? data.results : null;
-  } catch {
-    return null; // Cache trouble must never break a scan.
-  }
+  } catch { return null; }
 }
-
 async function writeCachedResults(phrase, results) {
   const cache = cacheStore();
   if (!cache) return;
   try {
-    const response = new Response(JSON.stringify({ results }), {
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": `public, max-age=${CACHE_TTL_SECONDS}`,
-      },
-    });
-    await cache.put(await cacheKeyForPhrase(phrase), response);
-  } catch {
-    // Best effort only.
-  }
+    await cache.put(await cacheKeyForPhrase(phrase),
+      new Response(JSON.stringify({ results }), {
+        headers: { "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${CACHE_TTL_SECONDS}` },
+      }));
+  } catch { /* best effort */ }
 }
 
-// ---------------------------------------------------------------------------
-// Turnstile (optional)
-// ---------------------------------------------------------------------------
-
-async function verifyTurnstile(env, token) {
-  if (!env.TURNSTILE_SECRET) return; // Not configured: skip verification.
-  if (!token || typeof token !== "string") {
-    throw new HttpError(403, "turnstile_required", "A Turnstile token is required.");
+// --------------------------------------------------------------- Turnstile
+async function verifyTurnstile(env, token, request) {
+  const secret = cleanSecret(env.TURNSTILE_SECRET);
+  if (!secret) return; // optional: not configured, skip
+  if (!token || typeof token !== "string" || token.length > 4096) {
+    throw new HttpError(403, "turnstile_required",
+      "A Turnstile token is required for Web Scan.");
   }
   let response;
   try {
-    response = await fetch(TURNSTILE_VERIFY_URL, {
+    response = await fetchWithTimeout(TURNSTILE_VERIFY_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        secret: env.TURNSTILE_SECRET,
-        response: token,
+        secret, response: token, remoteip: clientIp(request),
       }),
-    });
+    }, TURNSTILE_TIMEOUT_MS);
   } catch {
-    throw new HttpError(503, "turnstile_unavailable", "Could not verify the Turnstile token. Try again.");
+    throw new HttpError(503, "turnstile_unavailable",
+      "Could not verify the Turnstile token. Try again shortly.");
   }
   const data = await response.json().catch(() => null);
   if (!data || data.success !== true) {
-    throw new HttpError(403, "turnstile_failed", "Turnstile verification failed.");
+    throw new HttpError(403, "turnstile_failed",
+      "Turnstile verification failed. Reload the page and try again.");
   }
 }
 
-// ---------------------------------------------------------------------------
-// Rate limits (KV)
-// ---------------------------------------------------------------------------
-
-function utcDayKey(date) {
-  return date.toISOString().slice(0, 10); // YYYY-MM-DD
-}
-
-function utcMonthKey(date) {
-  return date.toISOString().slice(0, 7); // YYYY-MM
-}
-
-function secondsUntilNextUtcDay(now) {
-  const next = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate() + 1,
-  );
-  // Keep the counter a little past midnight so late reads still see it.
-  return Math.max(60, Math.ceil((next - now.getTime()) / 1000) + 3600);
-}
-
-function secondsUntilNextUtcMonth(now) {
-  const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
-  return Math.max(60, Math.ceil((next - now.getTime()) / 1000) + 86400);
-}
-
-async function readCounter(kv, key) {
-  const raw = await kv.get(key);
-  const value = Number.parseInt(raw, 10);
-  return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-// Record usage. KV is eventually consistent, so under heavy concurrency a
-// counter can lag slightly — acceptable for free-tier protection, and the
-// monthly cap keeps a margin under Tavily's 1,000-credit allowance.
-// Three caps: per-visitor daily scans, site-wide daily scans (so one
-// busy day cannot burn the month), and monthly search credits.
-async function recordUsage(env, u) {
-  const writes = [];
-  if (u.unitsToCount > 0) {
-    writes.push(env.RATE_KV.put(u.dailyKey, String(u.scansToday + u.unitsToCount), {
-      expirationTtl: secondsUntilNextUtcDay(u.now),
-    }));
-    writes.push(env.RATE_KV.put(u.siteDailyKey, String(u.siteScansToday + u.unitsToCount), {
-      expirationTtl: secondsUntilNextUtcDay(u.now),
-    }));
-    if (u.scanSeenKey) {
-      writes.push(env.RATE_KV.put(u.scanSeenKey, "1", {
-        expirationTtl: secondsUntilNextUtcDay(u.now),
-      }));
-    }
-  }
-  if (u.creditsUsed > 0) {
-    writes.push(env.RATE_KV.put(u.monthlyKey, String(u.creditsThisMonth + u.creditsUsed), {
-      expirationTtl: secondsUntilNextUtcMonth(u.now),
-    }));
-  }
-  await Promise.all(writes);
-}
-
-// ---------------------------------------------------------------------------
-// POST /search
-// ---------------------------------------------------------------------------
-
+// ------------------------------------------------------------ POST /search
 async function handleSearch(request, env, origin) {
   const body = await readJsonBody(request);
-
   if (!Array.isArray(body.phrases) || body.phrases.length === 0) {
-    throw new HttpError(400, "invalid_phrases", "`phrases` must be a non-empty array of strings.");
+    throw new HttpError(400, "invalid_phrases",
+      "`phrases` must be a non-empty array of strings.");
   }
   if (body.phrases.length > MAX_PHRASES) {
-    throw new HttpError(400, "too_many_phrases", `At most ${MAX_PHRASES} phrases per scan.`);
+    throw new HttpError(400, "too_many_phrases",
+      `At most ${MAX_PHRASES} phrases per scan.`);
   }
   const phrases = [];
   for (const item of body.phrases) {
     if (typeof item !== "string" || !item.trim()) {
-      throw new HttpError(400, "invalid_phrases", "Every phrase must be a non-empty string.");
+      throw new HttpError(400, "invalid_phrases",
+        "Every phrase must be a non-empty string.");
     }
-    const phrase = item.trim();
+    const phrase = item.trim().replace(/\s+/g, " ");
     if (phrase.length > MAX_PHRASE_LENGTH) {
-      throw new HttpError(400, "phrase_too_long", `Each phrase must be at most ${MAX_PHRASE_LENGTH} characters.`);
+      throw new HttpError(400, "phrase_too_long",
+        `Each phrase must be at most ${MAX_PHRASE_LENGTH} characters.`);
     }
-    if (!phrases.includes(phrase)) phrases.push(phrase);
+    if (!phrases.some((p) => p.toLowerCase() === phrase.toLowerCase())) {
+      phrases.push(phrase);
+    }
   }
-
-  // Long-document scans arrive in batches of phrases sharing one scanId.
-  // scanUnits = how many daily scans this document counts as (Smart long
-  // doc = 2, Deep = 1 per ~1,000 words). Counted once per scanId.
-  const scanUnits = Math.min(10, Math.max(1,
-    Number.parseInt(body.scanUnits, 10) || 1));
-  const scanId = typeof body.scanId === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(body.scanId)
-    ? body.scanId : null;
-
-  // Quota protection is mandatory: refuse to run unprotected.
-  if (!env.RATE_KV || typeof env.RATE_KV.get !== "function" || typeof env.RATE_KV.put !== "function") {
-    throw new HttpError(
-      503,
-      "rate_kv_not_bound",
-      "Search is not set up yet: bind a KV namespace as RATE_KV on the Worker so free-tier quotas can be enforced.",
-    );
+  let scanUnits = 1;
+  if (body.scanUnits !== undefined) {
+    if (!Number.isInteger(body.scanUnits) ||
+        body.scanUnits < 1 || body.scanUnits > 10) {
+      throw new HttpError(400, "invalid_scan_units",
+        "`scanUnits` must be an integer between 1 and 10.");
+    }
+    scanUnits = body.scanUnits;
+  }
+  let scanId = null;
+  if (body.scanId !== undefined && body.scanId !== null) {
+    if (typeof body.scanId !== "string" ||
+        !/^[A-Za-z0-9_-]{4,64}$/.test(body.scanId)) {
+      throw new HttpError(400, "invalid_scan_id",
+        "`scanId` must be 4-64 letters, digits, '-' or '_'.");
+    }
+    scanId = body.scanId;
   }
   if (!searchConfigured(env)) {
-    throw new HttpError(
-      503,
-      "search_not_configured",
-      "Search is not configured: set the search provider API key secret on the Worker.",
-    );
+    throw new HttpError(503, "search_not_configured",
+      "Web Scan is not set up yet: the search provider key is missing on the Worker. Compare, Manual and Academic modes work now.");
   }
-
-  await verifyTurnstile(env, body.turnstileToken);
+  await verifyTurnstile(env, body.turnstileToken, request);
 
   const now = new Date();
   const ipHash = await sha256Hex(clientIp(request));
-  const dailyLimit = parsePositiveInt(env.DAILY_SCANS_PER_VISITOR, 2);
-  const siteDailyCap = parsePositiveInt(env.SITE_DAILY_SCAN_CAP, 10);
-  const monthlyCap = parsePositiveInt(env.MONTHLY_CREDIT_CAP, 900);
-  const dailyKey = `scan:${utcDayKey(now)}:${ipHash}`;
-  const siteDailyKey = `site-scans:${utcDayKey(now)}`;
-  const monthlyKey = `credits:${utcMonthKey(now)}`;
-  const scanSeenKey = scanId ? `scanid:${utcDayKey(now)}:${scanId}` : null;
+  const perPhrase = await Promise.all(phrases.map(async (phrase) => ({
+    phrase, cachedResults: await readCachedResults(phrase),
+  })));
+  const uncached = perPhrase.filter((e) => e.cachedResults === null);
+  const creditsNeeded = uncached.length; // 1 credit per basic search
 
-  // Cache lookup first: cached phrases cost 0 credits, so the monthly cap
-  // is only checked against the phrases that would actually be searched.
-  const perPhrase = await Promise.all(
-    phrases.map(async (phrase) => ({
-      phrase,
-      cachedResults: await readCachedResults(phrase),
-    })),
-  );
-  const uncached = perPhrase.filter((entry) => entry.cachedResults === null);
-  const creditsNeeded = uncached.length; // 1 credit per uncached search.
+  // Reserve scan units + credits atomically (DO) / conservatively (KV)
+  // BEFORE any provider call. Throws 429 at a cap, 503 if unverifiable.
+  await reserveQuota(env, {
+    kind: "search", ipHash, scanId, scanUnits, creditsNeeded,
+    nowIso: now.toISOString(),
+    limits: {
+      perVisitor: parsePositiveInt(env.DAILY_SCANS_PER_VISITOR, 2, 100),
+      siteDaily: parsePositiveInt(env.SITE_DAILY_SCAN_CAP, 10, 10000),
+      monthlyCredits: parsePositiveInt(env.MONTHLY_CREDIT_CAP, 900, 1000),
+    },
+  });
 
-  const [scansToday, siteScansToday, creditsThisMonth, scanSeen] = await Promise.all([
-    readCounter(env.RATE_KV, dailyKey),
-    readCounter(env.RATE_KV, siteDailyKey),
-    readCounter(env.RATE_KV, monthlyKey),
-    scanSeenKey ? env.RATE_KV.get(scanSeenKey) : Promise.resolve(null),
-  ]);
-  // First batch of a document counts its units; later batches of the
-  // same scanId do not recount (credits are still charged per search).
-  const unitsToCount = scanSeen ? 0 : scanUnits;
-
-  if (unitsToCount > 0 && scansToday + unitsToCount > dailyLimit) {
-    throw new HttpError(
-      429,
-      "daily_limit_reached",
-      `Daily limit reached: ${dailyLimit} web scan(s) per visitor per day (long documents count more). Try again tomorrow, or use Compare, Manual or Academic mode — they are unlimited.`,
-    );
-  }
-  if (unitsToCount > 0 && siteScansToday + unitsToCount > siteDailyCap) {
-    throw new HttpError(
-      429,
-      "site_daily_cap_reached",
-      "Today's free Web Scan allowance for the whole site is used up, so the monthly quota lasts. Try again tomorrow, or use Compare, Manual or Academic mode — they are unaffected.",
-    );
-  }
-  if (creditsThisMonth + creditsNeeded > monthlyCap) {
-    throw new HttpError(
-      429,
-      "monthly_credit_cap_reached",
-      "This month's free web-scan allowance is used up. Try again next month, or use Compare/Manual mode.",
-    );
-  }
-
-  // Run uncached searches. Partial failure still returns what succeeded;
-  // only successful searches are charged against the monthly cap.
   let creditsUsed = 0;
   const failures = [];
-  let lastFailure = "";
-  // Sequential with a small stagger: Tavily free tier allows 100
-  // requests/minute account-wide, so bursts must be spread out.
+  let lastFailure = null;
   for (const entry of uncached) {
     try {
       entry.freshResults = await runSearch(env, entry.phrase);
       creditsUsed += 1;
       await writeCachedResults(entry.phrase, entry.freshResults);
     } catch (error) {
-      if (error instanceof HttpError &&
-          (error.status === 501 || error.status === 503 || error.code === "search_busy")) {
-        // Config problems and rate-limit busy fail the batch so the
-        // client can back off and retry; credits already used are
-        // still recorded below via the finally-style write.
-        await recordUsage(env, { dailyKey, siteDailyKey, monthlyKey, scanSeenKey,
-          scansToday, siteScansToday, creditsThisMonth, unitsToCount, creditsUsed, now });
-        throw error;
-      }
+      lastFailure = error;
       failures.push(entry.phrase);
-      lastFailure = error instanceof HttpError ? `${error.code}: ${error.message}` : "unknown";
       entry.freshResults = [];
+      // Config/auth/busy: stop the batch so the client stops or backs off
+      // instead of burning the remaining phrases against a dead key.
+      if (error instanceof HttpError &&
+          (error.status === 503 || error.code === "search_busy")) break;
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
-  if (uncached.length > 0 && failures.length === uncached.length) {
-    await recordUsage(env, { dailyKey, siteDailyKey, monthlyKey, scanSeenKey,
-      scansToday, siteScansToday, creditsThisMonth, unitsToCount, creditsUsed, now });
-    throw new HttpError(502, "search_failed", `The search provider could not complete this scan (${lastFailure || "no detail"}). Try again shortly, or use Compare, Manual or Academic mode.`);
+  const refund = creditsNeeded - creditsUsed;
+  if (failures.length === uncached.length && uncached.length > 0) {
+    await settleQuota(env, refund, now);
+    if (lastFailure instanceof HttpError &&
+        (lastFailure.status === 503 || lastFailure.code === "search_busy")) {
+      throw lastFailure; // distinct code: auth_failed / busy / not_configured
+    }
+    const detail = lastFailure instanceof HttpError
+      ? `${lastFailure.code}${lastFailure.providerStatus ? `, provider HTTP ${lastFailure.providerStatus}` : ""}`
+      : "unknown";
+    throw new HttpError(502, "search_failed",
+      `The search provider could not complete this scan (${detail}). No results were invented. Try again shortly, or use Compare, Manual or Academic mode.`,
+      { providerStatus: lastFailure?.providerStatus });
   }
-
-  await recordUsage(env, { dailyKey, siteDailyKey, monthlyKey, scanSeenKey,
-    scansToday, siteScansToday, creditsThisMonth, unitsToCount, creditsUsed, now });
-
+  await settleQuota(env, refund, now);
   const results = perPhrase.flatMap(
-    (entry) => entry.cachedResults ?? entry.freshResults ?? [],
-  );
-  return jsonResponse(
-    {
-      results,
-      creditsUsed,
-      cached: uncached.length === 0,
-      cachedPhrases: phrases.length - uncached.length,
-      ...(failures.length ? { failedPhrases: failures } : {}),
-    },
-    200,
-    origin,
-  );
+    (e) => e.cachedResults ?? e.freshResults ?? []);
+  return jsonResponse({
+    results,
+    creditsUsed,
+    cached: uncached.length === 0,
+    cachedPhrases: phrases.length - uncached.length,
+    ...(failures.length ? { failedPhrases: failures } : {}),
+  }, 200, origin);
 }
 
-// ---------------------------------------------------------------------------
-// SSRF protection + POST /fetch-url
-// ---------------------------------------------------------------------------
-
+// ------------------------------------------- SSRF guard + POST /fetch-url
+// Literal private/reserved IPs (v4, v6 incl. mapped forms), metadata and
+// internal hostnames, non-http(s), embedded credentials and non-standard
+// ports are blocked; every redirect hop is re-validated. Residual limit:
+// a public DNS name resolving to a private address cannot be detected
+// inside a Worker (no resolver API); Cloudflare fetch applies its own
+// protections. This endpoint never sends credentials or internal headers.
 function parseIpv4(hostname) {
   const parts = hostname.split(".");
   if (parts.length !== 4) return null;
@@ -746,6 +883,9 @@ function validatePublicUrl(url) {
   if (url.username || url.password) {
     throw new HttpError(400, "url_credentials_not_allowed", "URLs with embedded credentials are not allowed.");
   }
+  if (url.port && url.port !== "80" && url.port !== "443") {
+    throw new HttpError(403, "blocked_port", "Only standard web ports (80/443) can be fetched.");
+  }
   const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!hostname) {
     throw new HttpError(400, "invalid_url", "The URL has no hostname.");
@@ -754,7 +894,13 @@ function validatePublicUrl(url) {
     BLOCKED_HOSTNAMES.has(hostname) ||
     hostname.endsWith(".localhost") ||
     hostname.endsWith(".local") ||
-    hostname.endsWith(".internal")
+    hostname.endsWith(".internal") ||
+    hostname.endsWith(".intranet") ||
+    hostname.endsWith(".home") ||
+    hostname.endsWith(".lan") ||
+    hostname.endsWith(".corp") ||
+    hostname.endsWith(".onion") ||
+    (!hostname.includes(".") && !hostname.includes(":"))
   ) {
     throw new HttpError(403, "blocked_host", "That host cannot be fetched.");
   }
@@ -867,103 +1013,111 @@ function htmlToText(html) {
   return { title, text };
 }
 
+
 async function handleFetchUrl(request, env, origin) {
   const body = await readJsonBody(request);
-  if (typeof body.url !== "string" || !body.url.trim()) {
-    throw new HttpError(400, "invalid_url", "`url` must be a non-empty string.");
+  if (typeof body.url !== "string" || !body.url.trim() ||
+      body.url.trim().length > 2048) {
+    throw new HttpError(400, "invalid_url",
+      "`url` must be a non-empty string of at most 2048 characters.");
   }
   let url;
-  try {
-    url = new URL(body.url.trim());
-  } catch {
+  try { url = new URL(body.url.trim()); } catch {
     throw new HttpError(400, "invalid_url", "That does not look like a valid URL.");
   }
+  validatePublicUrl(url); // reject before spending any quota
+
+  const now = new Date();
+  await reserveQuota(env, {
+    kind: "fetch",
+    ipHash: await sha256Hex(clientIp(request)),
+    scanId: null, scanUnits: 1, creditsNeeded: 0,
+    nowIso: now.toISOString(),
+    limits: {
+      perVisitor: parsePositiveInt(env.FETCH_DAILY_PER_VISITOR, 20, 1000),
+      siteDaily: parsePositiveInt(env.FETCH_SITE_DAILY_CAP, 200, 100000),
+      monthlyCredits: 0,
+    },
+  });
 
   const deadline = Date.now() + FETCH_TIMEOUT_MS;
   let response = null;
-
-  // Manual redirect handling so every hop is re-validated against SSRF rules.
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    validatePublicUrl(url);
+    validatePublicUrl(url); // every redirect hop re-validated
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw new HttpError(504, "fetch_timeout", "Fetching that page timed out.");
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), remaining);
     try {
-      response = await fetch(url.toString(), {
+      response = await fetchWithTimeout(url.toString(), {
         method: "GET",
         redirect: "manual",
-        signal: controller.signal,
         headers: {
           "User-Agent": "AbsloCheck/1.0 (+https://check.abslorank.top)",
-          Accept: "text/html, text/plain;q=0.9",
+          Accept: "text/html, application/xhtml+xml, text/plain;q=0.9",
         },
-      });
+      }, remaining);
     } catch (error) {
       if (error && error.name === "AbortError") {
         throw new HttpError(504, "fetch_timeout", "Fetching that page timed out.");
       }
       throw new HttpError(502, "fetch_failed", "Could not fetch that page.");
-    } finally {
-      clearTimeout(timer);
     }
-
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("Location");
       if (!location) {
-        throw new HttpError(502, "fetch_failed", "That page redirected without a destination.");
+        throw new HttpError(502, "fetch_failed",
+          "That page redirected without a destination.");
       }
       if (hop === MAX_REDIRECTS) {
-        throw new HttpError(502, "too_many_redirects", `That page redirected more than ${MAX_REDIRECTS} times.`);
+        throw new HttpError(502, "too_many_redirects",
+          `That page redirected more than ${MAX_REDIRECTS} times.`);
       }
-      try {
-        url = new URL(location, url);
-      } catch {
-        throw new HttpError(502, "fetch_failed", "That page redirected to an invalid URL.");
+      try { url = new URL(location, url); } catch {
+        throw new HttpError(502, "fetch_failed",
+          "That page redirected to an invalid URL.");
       }
-      continue; // Loop re-validates the new URL before fetching it.
+      continue;
     }
     break;
   }
-
   if (!response.ok) {
-    throw new HttpError(502, "fetch_failed", `That page returned HTTP ${response.status}.`);
+    throw new HttpError(502, "fetch_failed",
+      `That page returned HTTP ${response.status}.`);
   }
   const contentType = (response.headers.get("Content-Type") || "")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-  if (contentType !== "text/html" && contentType !== "text/plain") {
-    throw new HttpError(
-      415,
-      "unsupported_content_type",
-      "Only HTML or plain-text pages can be fetched.",
-    );
+    .split(";")[0].trim().toLowerCase();
+  const isHtml = contentType === "text/html" ||
+    contentType === "application/xhtml+xml";
+  if (!isHtml && contentType !== "text/plain") {
+    throw new HttpError(415, "unsupported_content_type",
+      "Only HTML or plain-text pages can be fetched.");
   }
-
   const bytes = await readBodyWithLimit(response);
   const raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  const { title, text } =
-    contentType === "text/html"
-      ? htmlToText(raw)
-      : { title: "", text: raw.replace(/\s+/g, " ").trim() };
-
+  const { title, text } = isHtml
+    ? htmlToText(raw)
+    : { title: "", text: raw.replace(/\s+/g, " ").trim() };
+  if (!text) {
+    throw new HttpError(502, "fetch_empty",
+      "That page contained no readable text. Paste the text instead.");
+  }
   return jsonResponse(
-    {
-      title,
-      url: url.toString(),
-      text: text.slice(0, MAX_FETCH_TEXT_CHARS),
-    },
-    200,
-    origin,
-  );
+    { title, url: url.toString(), text: text.slice(0, MAX_FETCH_TEXT_CHARS) },
+    200, origin);
 }
 
-// ---------------------------------------------------------------------------
-// POST /paraphrase
-// ---------------------------------------------------------------------------
+// --------------------------------------------------------- POST /paraphrase
+function aiModel(env) {
+  const configured = typeof env.AI_MODEL === "string" ? env.AI_MODEL.trim() : "";
+  if (!configured || DEPRECATED_AI_MODELS.has(configured)) {
+    return DEFAULT_AI_MODEL;
+  }
+  return configured;
+}
+function aiConfigured(env) {
+  return Boolean(env.AI && typeof env.AI.run === "function");
+}
 
 async function handleParaphrase(request, env, origin) {
   const body = await readJsonBody(request);
@@ -972,105 +1126,116 @@ async function handleParaphrase(request, env, origin) {
   }
   const text = body.text.trim();
   if (text.length > MAX_PARAPHRASE_LENGTH) {
-    throw new HttpError(400, "text_too_long", `Text must be at most ${MAX_PARAPHRASE_LENGTH} characters.`);
+    throw new HttpError(400, "text_too_long",
+      `Text must be at most ${MAX_PARAPHRASE_LENGTH} characters for AI paraphrase.`);
   }
-  if (!env.AI || typeof env.AI.run !== "function") {
-    throw new HttpError(
-      501,
-      "ai_not_configured",
-      "Paraphrasing is not configured: bind Workers AI as AI on the Worker to enable it.",
-    );
+  if (!aiConfigured(env)) {
+    throw new HttpError(501, "ai_not_configured",
+      "AI paraphrase is disabled: Workers AI is not bound on this Worker (bind AI to enable it). The summariser and manual workspace work now.");
   }
-  const model =
-    typeof env.AI_MODEL === "string" && env.AI_MODEL.trim()
-      ? env.AI_MODEL.trim()
-      : DEFAULT_AI_MODEL;
+  const now = new Date();
+  await reserveQuota(env, {
+    kind: "paraphrase",
+    ipHash: await sha256Hex(clientIp(request)),
+    scanId: null, scanUnits: 1, creditsNeeded: 0,
+    nowIso: now.toISOString(),
+    limits: {
+      perVisitor: parsePositiveInt(env.PARAPHRASE_DAILY_PER_VISITOR, 5, 1000),
+      siteDaily: parsePositiveInt(env.PARAPHRASE_SITE_DAILY_CAP, 50, 100000),
+      monthlyCredits: 0,
+    },
+  });
+  const model = aiModel(env);
   let result;
   try {
-    result = await env.AI.run(model, {
-      messages: [
-        {
-          role: "system",
-          content:
-            "You paraphrase text. Rewrite the user's text in your own words, keeping the meaning, facts and tone. Return only the paraphrased text, with no preamble or explanation.",
-        },
-        { role: "user", content: text },
-      ],
-    });
-  } catch {
-    throw new HttpError(502, "ai_failed", "The AI model could not paraphrase that text. Try again shortly.");
+    result = await Promise.race([
+      env.AI.run(model, {
+        messages: [
+          { role: "system", content:
+            "You paraphrase text. Rewrite the user's text in your own words, keeping the meaning, facts and tone. Return only the paraphrased text, with no preamble or explanation." },
+          { role: "user", content: text },
+        ],
+        max_tokens: Math.min(1500, Math.ceil(text.length / 3) + 200),
+        temperature: 0.7,
+      }),
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error("ai_timeout")), AI_TIMEOUT_MS)),
+    ]);
+  } catch (error) {
+    const detail = String(error?.message || "");
+    if (detail.includes("ai_timeout")) {
+      throw new HttpError(504, "ai_timeout",
+        "The AI model timed out. Try shorter text, or use the manual workspace.");
+    }
+    if (/429|neuron|quota|limit|3036/i.test(detail)) {
+      throw new HttpError(429, "ai_daily_allowance_used",
+        `Today's free Workers AI allowance is used up. Try again tomorrow (resets ${nextUtcDay(now).toISOString()} UTC). No paid fallback is used.`,
+        { resetAt: nextUtcDay(now).toISOString() });
+    }
+    if (/410|deprecat|5028/i.test(detail)) {
+      throw new HttpError(503, "ai_model_unavailable",
+        `The configured AI model (${model}) is no longer available. The site owner should set AI_MODEL to a current Workers AI model.`);
+    }
+    throw new HttpError(502, "ai_failed",
+      "The AI model could not paraphrase that text. Try again shortly.");
   }
-  const paraphrase =
-    typeof result?.response === "string"
-      ? result.response.trim()
-      : typeof result?.result?.response === "string"
-        ? result.result.response.trim()
-        : "";
-  if (!paraphrase) {
-    throw new HttpError(502, "ai_failed", "The AI model returned an empty result.");
+  const paraphrase = (
+    typeof result?.response === "string" ? result.response
+    : typeof result?.result?.response === "string" ? result.result.response
+    : ""
+  ).trim().replace(/^(here(?:'s| is)[^:\n]*:\s*)/i, "");
+  if (!paraphrase || paraphrase.length > Math.max(8000, text.length * 3)) {
+    throw new HttpError(502, "ai_failed",
+      "The AI model returned an empty or invalid result. Nothing was invented; try again or use the manual workspace.");
   }
-  return jsonResponse({ paraphrase, model }, 200, origin);
+  // tools.js reads `text`; earlier clients read `paraphrase`. Send both.
+  return jsonResponse({ paraphrase, text: paraphrase, model }, 200, origin);
 }
 
-// ---------------------------------------------------------------------------
-// Router
-// ---------------------------------------------------------------------------
-
+// ------------------------------------------------------------------ router
 export default {
   async fetch(request, env = {}) {
     const { allowed, origin } = corsDecision(request, env);
     if (!allowed) {
       return jsonResponse(
-        { error: "Origin not allowed.", code: "origin_not_allowed" },
-        403,
-        null,
-      );
+        { error: "Origin not allowed.", code: "origin_not_allowed" }, 403, null);
     }
-
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(origin) });
     }
-
     let pathname;
     try {
       pathname = new URL(request.url).pathname.replace(/\/+$/, "") || "/";
     } catch {
-      return jsonResponse({ error: "Invalid request URL.", code: "invalid_url" }, 400, origin);
+      return jsonResponse(
+        { error: "Invalid request URL.", code: "invalid_url" }, 400, origin);
     }
-
     try {
       if (pathname === "/health") {
         if (request.method !== "GET") {
           throw new HttpError(405, "method_not_allowed", "Use GET for /health.");
         }
-        return jsonResponse(
-          {
-            ok: true,
-            service: SERVICE_NAME,
-            searchConfigured: searchConfigured(env),
-            aiConfigured: Boolean(env.AI && typeof env.AI.run === "function"),
-          },
-          200,
-          origin,
-        );
+        return jsonResponse({
+          ok: true,
+          service: SERVICE_NAME,
+          searchConfigured: searchConfigured(env),
+          aiConfigured: aiConfigured(env),
+          turnstileConfigured: cleanSecret(env.TURNSTILE_SECRET).length > 0,
+          quotaBackend: quotaBackend(env),
+          freeOnly: freeOnly(env),
+        }, 200, origin);
       }
-      if (pathname === "/search") {
+      const routes = {
+        "/search": handleSearch,
+        "/fetch-url": handleFetchUrl,
+        "/paraphrase": handleParaphrase,
+      };
+      if (routes[pathname]) {
         if (request.method !== "POST") {
-          throw new HttpError(405, "method_not_allowed", "Use POST for /search.");
+          throw new HttpError(405, "method_not_allowed",
+            `Use POST for ${pathname}.`);
         }
-        return await handleSearch(request, env, origin);
-      }
-      if (pathname === "/fetch-url") {
-        if (request.method !== "POST") {
-          throw new HttpError(405, "method_not_allowed", "Use POST for /fetch-url.");
-        }
-        return await handleFetchUrl(request, env, origin);
-      }
-      if (pathname === "/paraphrase") {
-        if (request.method !== "POST") {
-          throw new HttpError(405, "method_not_allowed", "Use POST for /paraphrase.");
-        }
-        return await handleParaphrase(request, env, origin);
+        return await routes[pathname](request, env, origin);
       }
       throw new HttpError(404, "not_found", "Unknown endpoint.");
     } catch (error) {

@@ -40,7 +40,7 @@
 <p class="lede">Check grammar and spelling with LanguageTool, see each issue with suggestions, and apply fixes. Free.</p>
 </section>
 <section class="card" aria-label="Grammar &amp; Spelling Checker tool">
-<div class="notice"><p>Checking is powered by <a href="https://languagetool.org" rel="noopener">LanguageTool</a>. Your text is sent to LanguageTool only when you press Run. Free limits: about 20 checks/minute and 19,000 characters per check.</p></div>
+<div class="notice"><p>Checking is powered by <a href="https://languagetool.org" rel="noopener">LanguageTool</a>. Your text is sent to LanguageTool only when you press Run. Free to use within LanguageTool's public limits: at most 20 checks/minute, 75 KB of text/minute and 20 KB of text per check (measured in UTF-8 bytes). Longer text is refused before sending, never silently split or truncated.</p></div>
 <div class="field"><label for="input">Your text</label><textarea id="input" rows="9" placeholder=""></textarea></div>
 <div class="toolbar">
 <button class="btn" type="button" id="btnRun" data-i18n="run">Run</button>
@@ -63,7 +63,7 @@
 <p>This checker sends your text — only when you press Run — to LanguageTool&#x27;s free public service and lists every grammar and spelling issue it finds, with the exact phrase highlighted and one-click suggestions you can apply. It works for English and many other languages LanguageTool supports. Urdu grammar checking is not available, and the tool will say so honestly instead of guessing.</p>
 <p>Writing tools measure and improve your text. Where a service outside your browser is involved, the page says so before you press Run. Like every AbsloCheck tool it is free with no account, works on a phone from 360px wide, and can send its text straight to the plagiarism checker when you are ready for a full scan.</p>
 <h2>How to use it</h2>
-<ol class="tight"><li>Paste your text (up to about 19,000 characters per check).</li><li>Press Run.</li><li>Review each issue and click a suggestion to apply it.</li><li>Run again after fixes to refresh the list.</li></ol>
+<ol class="tight"><li>Paste your text (up to 20 KB per check, measured in UTF-8 bytes).</li><li>Press Run.</li><li>Review each issue and click a suggestion to apply it.</li><li>Run again after fixes to refresh the list.</li></ol>
 <h2>Honest limits</h2>
 <p>LanguageTool&#x27;s free API allows 20 requests per minute per connection and gives no availability guarantee; if the limit is hit, wait a minute. Automated grammar checks miss context errors and occasionally flag correct sentences, so accept suggestions critically. Attribution: checking is powered by LanguageTool (languagetool.org).</p>
 <h2>Getting the best result</h2>

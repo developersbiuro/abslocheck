@@ -9,28 +9,41 @@
     if (!text) return false;
     var urdu = (text.match(/[\u0600-\u06FF]/g) || []).length;
     var latin = (text.match(/[A-Za-z]/g) || []).length;
-    return urdu > 20 && urdu > latin;
+    /* Short Urdu text counts too; a small Urdu quote inside mostly
+       English text does not flip the whole document. */
+    return urdu >= 3 && urdu > latin;
   };
   AC.detectLang = function (text) {
     if (!text || !text.trim()) return "en";
     var urdu = (text.match(/[\u0600-\u06FF]/g) || []).length;
     var latin = (text.match(/[A-Za-z]/g) || []).length;
-    if (urdu > 10 && urdu >= latin) return "ur";
+    if (urdu >= 3 && urdu >= latin) return "ur";
     return "en";
   };
-  /* Words: sequences of letters/numbers incl. Urdu/Arabic script. */
+  /* Words: letter sequences (incl. Urdu/Arabic script and combining
+     marks, so a vowelled word like مُحَمَّد stays one word) and
+     numbers (3.14 and 1,000 each count as one word). */
   AC.words = function (text) {
     if (!text) return [];
-    return text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) || [];
+    return text.match(/[\p{N}]+(?:[.,][\p{N}]+)*|[\p{L}][\p{L}\p{M}\p{N}]*(?:['’\-][\p{L}\p{M}\p{N}]+)*/gu) || [];
   };
   AC.wordCount = function (text) { return AC.words(text).length; };
 
   AC.normalizeWord = function (w) {
-    return w.toLowerCase()
+    var s = String(w == null ? "" : w).toLowerCase()
       .replace(/[’‘]/g, "'").replace(/[“”]/g, '"')
       .replace(/[ً-ٰٟ]/g, "")            /* Arabic diacritics */
-      .replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/ة/g, "ہ")
-      .replace(/[^\p{L}\p{N}']/gu, "");
+      .replace(/[\u200C\u200D]/g, "")          /* ZWNJ / ZWJ */
+      .replace(/ي/g, "ی").replace(/ى/g, "ی")
+      .replace(/ك/g, "ک").replace(/ة/g, "ہ")
+      /* Arabic-Indic and Eastern Arabic-Indic digits -> ASCII, so
+         ٣ / ۳ / 3 compare equal. */
+      .replace(/[\u0660-\u0669]/g, function (d) { return String(d.charCodeAt(0) - 0x0660); })
+      .replace(/[\u06F0-\u06F9]/g, function (d) { return String(d.charCodeAt(0) - 0x06F0); })
+      .replace(/[^\p{L}\p{N}'.,]/gu, "")
+      .replace(/^[.,']+|[.,']+$/g, "");
+    if (/^[\d.,]+$/.test(s)) s = s.replace(/,/g, ""); /* 1,000 -> 1000 */
+    return s;
   };
   AC.normWords = function (text) {
     return AC.words(text).map(AC.normalizeWord).filter(Boolean);
@@ -40,22 +53,40 @@
      abbreviations and decimals. Returns trimmed non-empty sentences. */
   AC.sentences = function (text) {
     if (!text) return [];
-    var t = text.replace(/\r\n?/g, "\n");
+    var t = String(text).replace(/\r\n?/g, "\n");
     var parts = [];
+    var STARTERS = { The:1, He:1, She:1, It:1, They:1, We:1, You:1, This:1,
+      That:1, Then:1, However:1, In:1, On:1, For:1, But:1, And:1, As:1,
+      A:1, An:1, If:1, When:1, After:1, Before:1, There:1, Here:1 };
     t.split(/\n{2,}/).forEach(function (para) {
       var s = para.replace(/\s+/g, " ").trim();
       if (!s) return;
-      s = s.replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|Fig|No|Vol|pp|U\.S|U\.K)\./g, "$1");
-      s = s.replace(/(\d)\.(\d)/g, "$1$2");
+      var DOT = "\u0001";
+      /* Decimals: 3.14 and Urdu-digit ۳۔۵ are not sentence ends. */
+      s = s.replace(/([\d\u0660-\u0669\u06F0-\u06F9])\.([\d\u0660-\u0669\u06F0-\u06F9])/g, "$1" + DOT + "$2");
+      s = s.replace(/([\u0660-\u0669\u06F0-\u06F9])۔([\u0660-\u0669\u06F0-\u06F9])/g, "$1\u0002$2");
+      /* Multi-dot abbreviations: e.g. i.e. U.S. Ph.D. */
+      s = s.replace(/\b(?:[A-Za-z]\.){2,}/g, function (m) { return m.replace(/\./g, DOT); });
+      /* Initials: J. R. R. Tolkien / J. Tolkien (but not "option A. Then…") */
+      s = s.replace(/\b([A-Z])\.(?=\s+[A-Z]\.)/g, "$1" + DOT);
+      s = s.replace(/\b([A-Z])\.(?=\s+([A-Z][a-z]+))/g, function (m, letter, next, offset, whole) {
+        var before = whole.slice(0, offset);
+        if (new RegExp("[A-Z]" + DOT + "\\s*$").test(before)) return letter + DOT;
+        return STARTERS[next] ? m : letter + DOT;
+      });
+      /* Titles / reference abbreviations before a name or number. */
+      s = s.replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Fig|No|Vol|pp|vs|approx|Dept|Univ|Assn|Bros)\.(?=\s+[\p{L}\p{N}])/giu,
+        "$1" + DOT);
+      /* "etc." only continues a sentence before a lowercase word. */
+      s = s.replace(/\betc\.(?=\s+[a-z])/g, "etc" + DOT);
       var m = s.match(/[^.!?۔؟…]+[.!?۔؟…]+["'”’)]*\s*|[^.!?۔؟…]+$/g) || [s];
       m.forEach(function (x) {
-        x = x.replace(//g, ".").trim();
+        x = x.split(DOT).join(".").split("\u0002").join("۔").trim();
         if (x) parts.push(x);
       });
     });
     return parts;
   };
-
   /* ---------- similarity primitives ---------- */
   AC.shingles = function (normWords, n) {
     n = n || 5;
@@ -74,22 +105,47 @@
      Returns {length, start} in a's coordinates. */
   AC.longestCommonRun = function (a, b) {
     if (!a.length || !b.length) return { length: 0, start: -1 };
-    var pos = new Map();
-    b.forEach(function (w, i) {
-      if (!pos.has(w)) pos.set(w, []);
-      pos.get(w).push(i);
-    });
-    var best = 0, bestStart = -1;
-    for (var i = 0; i < a.length; i++) {
-      var starts = pos.get(a[i]);
-      if (!starts) continue;
-      for (var k = 0; k < starts.length; k++) {
-        var j = starts[k], len = 0;
-        while (i + len < a.length && j + len < b.length && a[i + len] === b[j + len]) len++;
-        if (len > best) { best = len; bestStart = i; }
-        if (best === a.length) break;
+    /* Suffix automaton of b: linear time even for highly repetitive
+       text, where position-list scanning is quadratic. */
+    var states = [{ next: Object.create(null), link: -1, len: 0 }];
+    var last = 0;
+    b.forEach(function (w) {
+      var cur = states.length;
+      states.push({ next: Object.create(null), link: 0, len: states[last].len + 1 });
+      var p = last;
+      while (p !== -1 && states[p].next[w] === undefined) {
+        states[p].next[w] = cur; p = states[p].link;
       }
-      if (a.length - i <= best) break;
+      if (p === -1) {
+        states[cur].link = 0;
+      } else {
+        var q = states[p].next[w];
+        if (states[p].len + 1 === states[q].len) {
+          states[cur].link = q;
+        } else {
+          var clone = states.length;
+          var nextCopy = Object.create(null);
+          Object.keys(states[q].next).forEach(function (k) { nextCopy[k] = states[q].next[k]; });
+          states.push({ next: nextCopy, link: states[q].link, len: states[p].len + 1 });
+          while (p !== -1 && states[p].next[w] === q) {
+            states[p].next[w] = clone; p = states[p].link;
+          }
+          states[q].link = states[cur].link = clone;
+        }
+      }
+      last = cur;
+    });
+    var v = 0, l = 0, best = 0, bestStart = -1;
+    for (var i = 0; i < a.length; i++) {
+      var w = a[i];
+      if (states[v].next[w] !== undefined) {
+        v = states[v].next[w]; l++;
+      } else {
+        while (v !== -1 && states[v].next[w] === undefined) v = states[v].link;
+        if (v === -1) { v = 0; l = 0; continue; }
+        l = states[v].len + 1; v = states[v].next[w];
+      }
+      if (l > best) { best = l; bestStart = i - l + 1; }
     }
     return { length: best, start: bestStart };
   };
@@ -157,7 +213,10 @@
       srcData.forEach(function (src) {
         if (!src.norm.length || !ws.length) return;
         var run = AC.longestCommonRun(ws, src.norm);
-        var lcs = run.length >= ws.length ? ws.length : AC.lcsLength(ws, src.norm);
+        /* LCS is quadratic: skip it for very large pairs and rely on
+           the (linear) longest run, rather than freezing the page. */
+        var lcs = run.length >= ws.length ? ws.length
+          : (ws.length * src.norm.length <= 4000000 ? AC.lcsLength(ws, src.norm) : run.length);
         var matched = Math.max(run.length, Math.round(lcs * 0.9));
         if (run.length >= minMatch || (ws.length >= minMatch && lcs / ws.length >= 0.6)) {
           matches.push({
@@ -218,7 +277,8 @@
     var containment = inter / Math.min(sa.size, sb.size);
     /* Sentence-level matched words is the headline number users understand. */
     var sents = AC.sentences(textA);
-    var res = AC.compareSentences(sents, [{ id: "b", title: "B", url: "", text: textB }], { minMatchWords: 5 });
+    var res = AC.compareSentences(sents, [{ id: "b", title: "B", url: "", text: textB }],
+      { minMatchWords: Math.max(1, Math.min(5, a.length)) });
     var t = AC.totals(res, []);
     return {
       similarity: t.similarity, jaccard: Math.round(jac * 1000) / 10,
@@ -233,7 +293,7 @@
     if (!w) return 0;
     if (w.length <= 3) return 1;
     w = w.replace(/(?:[^laeiouy]e|ed|es)$/, "").replace(/^y/, "");
-    var m = w.match(/[aeiouy]{1,2}/g);
+    var m = w.match(/[aeiouy]+/g);
     return Math.max(1, m ? m.length : 1);
   };
   AC.readability = function (text) {
@@ -252,7 +312,7 @@
     function r1(x) { return Math.round(x * 10) / 10; }
     return {
       words: ws.length, sentences: sents.length, syllables: syll,
-      avgSentenceWords: r1(asl), flesch: r1(flesch), fleschKincaid: r1(fk),
+      avgSentenceWords: r1(asl), flesch: r1(Math.max(0, Math.min(100, flesch))), fleschKincaid: r1(fk),
       gunningFog: r1(fog), smog: r1(smog),
       readingMinutes: Math.max(1, Math.round(ws.length / 200)),
       speakingMinutes: Math.max(1, Math.round(ws.length / 130))
@@ -351,6 +411,10 @@
         if (!part) { out.push(""); return; }
         var words = part.split(/\s+/), cur = "";
         words.forEach(function (w) {
+          while (w.length > width) { /* very long word / URL */
+            if (cur.trim()) { out.push(cur.trim()); cur = ""; }
+            out.push(w.slice(0, width)); w = w.slice(width);
+          }
           if ((cur + " " + w).trim().length > width) { out.push(cur.trim()); cur = w; }
           else cur += " " + w;
         });
@@ -411,6 +475,120 @@
     out += "trailer\n<< /Size " + (objects.length + 1) + " /Root " + catalogId +
       " 0 R >>\nstartxref\n" + xref + "\n%%EOF";
     return new Blob([out], { type: "application/pdf" });
+  };
+
+  /* ---------- external-service guards (pure, unit-testable) ---------- */
+  AC.utf8Bytes = function (text) {
+    var s = String(text == null ? "" : text);
+    if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(s).length;
+    return unescape(encodeURIComponent(s)).length;
+  };
+  /* LanguageTool public endpoint limits (dev.languagetool.org/
+     public-http-api.html, verified 30 Dec 2026): 20 requests/IP/min
+     (a peak value), 75KB text/IP/min, 20KB text/request, no
+     availability guarantee, automated requests not allowed. We treat
+     KB as 1,000 bytes (the stricter reading) and never chunk a long
+     text into automated follow-up requests. */
+  AC.LT_LIMITS = { perRequestBytes: 20000, perMinuteBytes: 75000, perMinuteRequests: 20 };
+  /* history: [{t: epochMs, bytes}] of this session's checks.
+     Returns {ok, reason, waitSeconds, history} with history pruned
+     to the rolling minute; caller appends only when it sends. */
+  AC.ltBudget = function (history, bytes, now) {
+    now = now || Date.now();
+    var recent = (history || []).filter(function (h) { return now - h.t < 60000; });
+    var usedBytes = recent.reduce(function (a, h) { return a + h.bytes; }, 0);
+    var wait = recent.length
+      ? Math.max(1, Math.ceil((recent[0].t + 60000 - now) / 1000)) : 0;
+    if (bytes > AC.LT_LIMITS.perRequestBytes)
+      return { ok: false, reason: "too-large", waitSeconds: 0, history: recent,
+        usedRequests: recent.length, usedBytes: usedBytes };
+    if (recent.length >= AC.LT_LIMITS.perMinuteRequests)
+      return { ok: false, reason: "too-many-requests", waitSeconds: wait, history: recent,
+        usedRequests: recent.length, usedBytes: usedBytes };
+    if (usedBytes + bytes > AC.LT_LIMITS.perMinuteBytes)
+      return { ok: false, reason: "too-many-bytes", waitSeconds: wait, history: recent,
+        usedRequests: recent.length, usedBytes: usedBytes };
+    return { ok: true, reason: "", waitSeconds: 0, history: recent,
+      usedRequests: recent.length, usedBytes: usedBytes };
+  };
+  AC.normalizeDoi = function (s) {
+    var d = String(s == null ? "" : s).trim()
+      .replace(/^doi:\s*/i, "")
+      .replace(/^https?:\/\/(dx\.)?doi\.org\//i, "")
+      .trim();
+    return /^10\.\d{4,9}\/\S+$/.test(d) ? d : null;
+  };
+  /* Returns the bare ISBN (digits, X for ISBN-10) or null when the
+     format or check digit is wrong. */
+  AC.normalizeIsbn = function (s) {
+    var d = String(s == null ? "" : s).trim()
+      .replace(/^isbn(?:-1[03])?:?\s*/i, "").replace(/[-\s]/g, "").toUpperCase();
+    var i, sum;
+    if (/^\d{9}[\dX]$/.test(d)) {
+      sum = 0;
+      for (i = 0; i < 10; i++) sum += (10 - i) * (d[i] === "X" ? 10 : +d[i]);
+      return sum % 11 === 0 ? d : null;
+    }
+    if (/^97[89]\d{10}$/.test(d)) {
+      sum = 0;
+      for (i = 0; i < 13; i++) sum += (+d[i]) * (i % 2 ? 3 : 1);
+      return sum % 10 === 0 ? d : null;
+    }
+    return null;
+  };
+  /* Client-side check that a user-entered URL is a public http(s)
+     address. This cannot see DNS, so the fetching Worker must repeat
+     SSRF checks server-side; this stops obvious private targets and
+     non-web schemes before anything is sent. */
+  AC.publicHttpUrl = function (s) {
+    var raw = String(s == null ? "" : s).trim();
+    var u;
+    try { u = new URL(raw); } catch (e) {
+      return { ok: false, reason: "That is not a valid URL. Include https:// at the start." };
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:")
+      return { ok: false, reason: "Only public http:// or https:// pages can be fetched." };
+    if (u.username || u.password)
+      return { ok: false, reason: "URLs with a username or password are not accepted." };
+    var host = u.hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+    if (!host || host === "localhost" || /\.(local|internal|lan|home|intranet|corp)$/.test(host))
+      return { ok: false, reason: "That looks like a local or private address, which cannot be fetched." };
+    var v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4) {
+      var a = +v4[1], b = +v4[2];
+      if (v4.slice(1).some(function (x) { return +x > 255; }))
+        return { ok: false, reason: "That is not a valid IP address." };
+      if (a === 0 || a === 10 || a === 127 || a >= 224 ||
+          (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+          (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)) ||
+          (a === 192 && b === 0) || (a === 198 && b === 51) || (a === 203 && b === 0))
+        return { ok: false, reason: "That is a private or reserved IP address, which cannot be fetched." };
+      return { ok: true, url: u.href };
+    }
+    if (host.indexOf(":") !== -1) { /* IPv6 literal */
+      if (host === "::1" || host === "::" || /^fe[89ab]/.test(host) || /^f[cd]/.test(host))
+        return { ok: false, reason: "That is a private or reserved IP address, which cannot be fetched." };
+      return { ok: true, url: u.href };
+    }
+    if (host.indexOf(".") === -1 || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host))
+      return { ok: false, reason: "Enter a full public web address, for example https://example.com/page." };
+    return { ok: true, url: u.href };
+  };
+  /* Reject empty / runaway / garbled AI output instead of showing it
+     as a paraphrase. Returns {ok, text} or {ok:false, reason}. */
+  AC.validateAiText = function (output, input) {
+    var text = String(output == null ? "" : output).trim();
+    var src = String(input == null ? "" : input).trim();
+    if (!text) return { ok: false, reason: "empty" };
+    if (text.length > Math.max(2000, src.length * 3 + 500))
+      return { ok: false, reason: "too-long" };
+    var bad = (text.match(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g) || []).length;
+    if (bad > Math.max(2, text.length * 0.01)) return { ok: false, reason: "garbled" };
+    if (AC.wordCount(src) >= 10 && AC.wordCount(text) < 3)
+      return { ok: false, reason: "too-short" };
+    if (AC.normWords(text).join(" ") === AC.normWords(src).join(" "))
+      return { ok: false, reason: "unchanged" };
+    return { ok: true, text: text };
   };
 
   AC.hash = function (s) {

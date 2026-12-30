@@ -239,6 +239,92 @@
     navigator.serviceWorker.register(base + "sw.js").catch(function () {});
   }
 
+  /* ---- mobile navigation (hamburger injected; no HTML edit needed) ----
+     Desktop nav is untouched. Without JS the nav wraps and stays visible;
+     the collapsed panel styles only apply once html.js-nav is set here. */
+  function initNav() {
+    var header = document.querySelector("header.site");
+    var bar = header ? header.querySelector(".bar") : null;
+    var nav = header ? header.querySelector("nav.main") : null;
+    if (!header || !bar || !nav) return;
+    if (!nav.id) nav.id = "mainNav";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "navToggle";
+    btn.setAttribute("aria-expanded", "false");
+    btn.setAttribute("aria-controls", nav.id);
+    btn.setAttribute("aria-label", "Open menu");
+    var bars = document.createElement("span");
+    bars.className = "bars";
+    bars.setAttribute("aria-hidden", "true");
+    for (var i = 0; i < 3; i++) bars.appendChild(document.createElement("span"));
+    var sr = document.createElement("span");
+    sr.className = "srOnly";
+    sr.textContent = "Menu";
+    btn.appendChild(bars);
+    btn.appendChild(sr);
+    bar.appendChild(btn);
+    document.documentElement.classList.add("js-nav");
+
+    function isOpen() { return nav.classList.contains("open"); }
+    function setOpen(open) {
+      nav.classList.toggle("open", open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      btn.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    }
+    btn.addEventListener("click", function () { setOpen(!isOpen()); });
+    nav.addEventListener("click", function (e) {
+      if (e.target.closest && e.target.closest("a")) setOpen(false);
+    });
+    document.addEventListener("click", function (e) {
+      if (isOpen() && !header.contains(e.target)) setOpen(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if ((e.key === "Escape" || e.key === "Esc") && isOpen()) {
+        setOpen(false);
+        btn.focus();
+      }
+    });
+    /* Leaving the mobile breakpoint: reset so desktop nav shows normally. */
+    if (window.matchMedia) {
+      var mq = window.matchMedia("(min-width: 861px)");
+      var onChange = function (ev) { if (ev.matches) setOpen(false); };
+      if (mq.addEventListener) mq.addEventListener("change", onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+    /* Subtle shadow once the sticky header is scrolled under content. */
+    var ticking = false;
+    window.addEventListener("scroll", function () {
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(function () {
+        header.classList.toggle("scrolled", window.scrollY > 4);
+        ticking = false;
+      });
+    }, { passive: true });
+  }
+
+  /* ---- scan mode tabs: keep the chosen tab in view in the mobile
+     swipe row. Checker.js owns selection/panels; this only scrolls. ---- */
+  function initModeTabs() {
+    var tabs = document.querySelector(".modeTabs");
+    if (!tabs) return;
+    var reduced = window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function reveal(btn) {
+      if (!btn || tabs.scrollWidth <= tabs.clientWidth + 4) return;
+      btn.scrollIntoView({
+        behavior: reduced ? "auto" : "smooth",
+        block: "nearest", inline: "center"
+      });
+    }
+    tabs.addEventListener("click", function (e) {
+      var btn = e.target.closest ? e.target.closest("button") : null;
+      if (btn) setTimeout(function () { reveal(btn); }, 0);
+    });
+    reveal(tabs.querySelector('button[aria-selected="true"]'));
+  }
+
   /* ---- year + handoff buttons ---- */
   function initMisc() {
     document.querySelectorAll("[data-year]").forEach(function (e) {
@@ -255,7 +341,8 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
-    applyConfig(); initTheme(); initLang(); initCookie(); initMisc(); initPwa();
+    applyConfig(); initTheme(); initLang(); initNav(); initModeTabs();
+    initCookie(); initMisc(); initPwa();
   });
 })();
 

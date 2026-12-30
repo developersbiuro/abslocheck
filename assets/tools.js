@@ -20,6 +20,65 @@
     if (!t) throw new Error("Please add " + (label || "some text") + " first — or press “Try sample”.");
     return t;
   }
+  /* Heavy local analyses: refuse absurd pastes clearly instead of
+     freezing the tab. Ordinary documents are far below this. */
+  var MAX_LOCAL_CHARS = 300000;
+  function guardSize(text, label) {
+    if (text.length > MAX_LOCAL_CHARS)
+      throw new Error((label || "That text") + " is " + text.length.toLocaleString() +
+        " characters. This tool handles up to " + MAX_LOCAL_CHARS.toLocaleString() +
+        " characters at a time — split it into parts.");
+    return text;
+  }
+  function isChecked(id) { var e = $(id); return !!(e && e.checked); }
+  function workerBase() {
+    var w = String(CFG.workerUrl || "").trim().replace(/\/$/, "");
+    return /^https:\/\//.test(w) ? w : "";
+  }
+  function statusNotice(text, warn) {
+    var n = ACUI.el("div", "notice" + (warn ? " warn" : ""));
+    n.appendChild(ACUI.el("p", null, text));
+    return n;
+  }
+  /* One JSON fetch with timeout and honest, specific errors.
+     Never retries automatically (external free services). */
+  function fetchJson(url, opts, label) {
+    opts = opts || {};
+    var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 25000) : null;
+    if (ctrl) opts.signal = ctrl.signal;
+    return fetch(url, opts).then(function (r) {
+      return r.text().then(function (body) {
+        var data = null;
+        try { data = body ? JSON.parse(body) : null; } catch (e) { /* handled below */ }
+        if (!r.ok) {
+          var msg = (data && (data.error || data.message)) || "";
+          var err = new Error(label + " returned HTTP " + r.status +
+            (msg ? ": " + String(msg).slice(0, 200) : "") + ".");
+          err.status = r.status;
+          err.retryAfter = r.headers.get("Retry-After") || "";
+          throw err;
+        }
+        if (data === null)
+          throw new Error(label + " sent a reply this tool could not read. Try again in a minute.");
+        return data;
+      });
+    }).catch(function (e) {
+      if (e && e.name === "AbortError")
+        throw new Error(label + " did not answer within 25 seconds. Check your connection and try again.");
+      if (e instanceof TypeError)
+        throw new Error("Could not reach " + label + ". Check your internet connection and try again.");
+      throw e;
+    }).then(function (d) { if (timer) clearTimeout(timer); return d; },
+      function (e) { if (timer) clearTimeout(timer); throw e; });
+  }
+  function rateLimitNote(e, service) {
+    if (e && (e.status === 429 || e.status === 503))
+      return service + " is rate-limiting or temporarily unavailable (HTTP " + e.status + ")" +
+        (e.retryAfter ? " — it asks you to wait about " + e.retryAfter + " seconds" : " — wait a minute") +
+        ", then press Run again. Nothing was checked or changed.";
+    return null;
+  }
   function statGrid(items) {
     var g = ACUI.el("div", "statGrid");
     items.forEach(function (it) {
@@ -175,17 +234,18 @@
     }).filter(Boolean);
   }
   function initials(first) {
-    return first.split(/[\s-]+/).filter(Boolean)
+    return String(first || "").split(/[\s-]+/).filter(Boolean)
       .map(function (w) { return w[0].toUpperCase() + "."; }).join(" ");
   }
   function formatCitation(style, d) {
     var authors = parseAuthors(d.author);
     var year = d.year || "n.d.";
     var title = d.title || "Untitled";
-    var url = d.doi ? "https://doi.org/" + d.doi.replace(/^https?:\/\/doi\.org\//, "") : (d.url || "");
+    var cleanDoi = d.doi ? (AC.normalizeDoi(d.doi) || d.doi.replace(/^doi:\s*/i, "")) : "";
+    var url = cleanDoi ? "https://doi.org/" + cleanDoi : (d.url || "");
     function apaAuthors() {
       if (!authors.length) return "";
-      var list = authors.map(function (a) { return a.last + ", " + initials(a.first); });
+      var list = authors.map(function (a) { var ini = initials(a.first); return ini ? a.last + ", " + ini : a.last; });
       if (list.length === 1) return list[0];
       return list.slice(0, -1).join(", ") + ", & " + list[list.length - 1];
     }
@@ -253,15 +313,44 @@
   var STYLE_NAMES = { apa: "APA 7th", mla: "MLA 9th", chicago: "Chicago (author-date/bibliography)", harvard: "Harvard", ieee: "IEEE" };
 
   /* ---------- handlers ---------- */
+  var ltHistory = []; /* this session's LanguageTool checks, for the free-limit budget */
+  function ltAttribution() {
+    var n = ACUI.el("div", "notice");
+    var p = ACUI.el("p", null,
+      "Checking is powered by ");
+    var a = document.createElement("a");
+    a.href = "https://languagetool.org";
+    a.textContent = "LanguageTool";
+    /* Visible backlink with no rel="nofollow", as LanguageTool asks. */
+    p.appendChild(a);
+    p.appendChild(document.createTextNode(
+      ". Your text is sent to LanguageTool only when you press Run — never automatically. " +
+      "Free public limits apply (20 checks/minute, 75KB of text/minute, 20KB per check, no availability guarantee): " +
+      "free to use within available service limits."));
+    n.appendChild(p);
+    return n;
+  }
+  var AI_PARAPHRASE_MAX_CHARS = 4000;
+  function aiStatusNotice() {
+    return workerBase()
+      ? statusNotice("AI status: optional AI paraphrase is enabled through the site's Worker " +
+          "(up to " + AI_PARAPHRASE_MAX_CHARS.toLocaleString() + " characters per request; free to use within " +
+          "available service limits, and the shared daily allowance can run out). It only runs when you press " +
+          "its button, which sends the text to the Worker. The extractive summarizer and manual workspace " +
+          "always work in your browser and send nothing.")
+      : statusNotice("AI status: Setup Required — AI paraphrase is not enabled (no Worker configured), " +
+          "so its button is disabled. The extractive summarizer and manual paraphrase workspace below " +
+          "always work in your browser and send nothing anywhere.", true);
+  }
   var multiDocs = [];
   var bibEntries = [];
   var HANDLERS = {
     "text-compare": function () {
-      compareReport(needText("inputA", "Text A"), needText("inputB", "Text B"), "Text A", "Text B");
+      compareReport(guardSize(needText("inputA", "Text A"), "Text A"), guardSize(needText("inputB", "Text B"), "Text B"), "Text A", "Text B");
     },
     "self-plagiarism-checker": function () {
-      var fresh = needText("inputA", "your new draft");
-      var old = needText("inputB", "your older work");
+      var fresh = guardSize(needText("inputA", "your new draft"), "Your new draft");
+      var old = guardSize(needText("inputB", "your older work"), "Your older work");
       var sim = compareReport(fresh, old, "New draft", "Older work");
       var note = ACUI.el("div", "notice");
       note.appendChild(ACUI.el("p", null,
@@ -299,7 +388,7 @@
         pairs.map(function (p) { return p[0] + " vs " + p[1] + ": " + p[2] + "%"; }).join("\n"));
     },
     "duplicate-sentence-finder": function () {
-      var text = needText("input");
+      var text = guardSize(needText("input"), "That text");
       var sents = AC.sentences(text);
       var seen = {}, dups = [];
       sents.forEach(function (s, i) {
@@ -330,7 +419,7 @@
         [phrases.length, "repeated phrases shown"]
       ]));
       extra.appendChild(ACUI.el("h3", null, "Duplicated sentences"));
-      extra.appendChild(dups.length ? table(["Sentence", "Occurrences"], dups)
+      extra.appendChild(dups.length ? table(["Sentence", "Occurrences"], dups.slice(0, 200))
         : ACUI.el("p", null, "No sentence is repeated word for word."));
       extra.appendChild(ACUI.el("h3", null, "Repeated phrases (4–6 words)"));
       extra.appendChild(phrases.length ? table(["Phrase", "Occurrences"], phrases)
@@ -339,28 +428,66 @@
         " repeated phrase(s) found in " + sents.length + " sentences.");
     },
     "duplicate-content-checker": function () {
-      var a = val("textA").trim(), b = val("textB").trim();
-      var urlA = val("urlA").trim(), urlB = val("urlB").trim();
-      function go(ta, tb) { compareReport(ta, tb, "Page A", "Page B"); }
-      if (a && b) { go(a, b); return; }
-      if (urlA && urlB) {
-        if (!CFG.workerUrl)
-          throw new Error("Fetching pages by URL needs the site's Cloudflare Worker, which is not set up yet. Paste each page's text into the boxes instead — that works now.");
-        setOut("Fetching both pages through the Worker…");
-        function fetchPage(u) {
-          return fetch(CFG.workerUrl.replace(/\/$/, "") + "/fetch-url", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url: u })
-          }).then(function (r) {
-            return r.json().then(function (d) {
-              if (!r.ok) throw new Error(d.error || "Fetch failed");
-              return d.text;
-            });
-          });
-        }
-        return Promise.all([fetchPage(urlA), fetchPage(urlB)]).then(function (t) { go(t[0], t[1]); });
+      var pasted = { A: val("textA").trim(), B: val("textB").trim() };
+      var urls = { A: val("urlA").trim(), B: val("urlB").trim() };
+      ["A", "B"].forEach(function (side) {
+        if (!pasted[side] && !urls[side])
+          throw new Error("Add Page " + side + ": paste its text, or enter its URL.");
+        if (pasted[side]) guardSize(pasted[side], "Page " + side + " text");
+      });
+      var needFetch = ["A", "B"].filter(function (side) { return !pasted[side]; });
+      if (!needFetch.length) {
+        compareReport(pasted.A, pasted.B, "Page A", "Page B");
+        extra.appendChild(statusNotice(
+          "Compared from pasted text in your browser — nothing was fetched or sent anywhere."));
+        return;
       }
-      throw new Error("Paste the text of both pages, or enter both URLs.");
+      /* URL import goes through the site's Cloudflare Worker (browsers
+         cannot fetch arbitrary pages directly). Be explicit when it
+         is not configured instead of failing vaguely. */
+      if (!workerBase()) {
+        extra.textContent = "";
+        extra.appendChild(statusNotice(
+          "Setup Required: fetching pages by URL needs the site's Cloudflare Worker, which is not configured yet. " +
+          "Paste each page's text into the boxes instead — that works now, free, in your browser.", true));
+        throw new Error("Setup Required: URL fetching is not configured (no Worker URL). Paste the page text instead — that works now.");
+      }
+      var checked = {};
+      needFetch.forEach(function (side) {
+        var v = AC.publicHttpUrl(urls[side]);
+        if (!v.ok)
+          throw new Error("Page " + side + " URL: " + v.reason + " Nothing was fetched.");
+        checked[side] = v.url;
+      });
+      setOut("Fetching " + needFetch.map(function (x) { return "Page " + x; }).join(" and ") +
+        " through the site's Worker… (the URL is sent to the Worker, which reads the public page; " +
+        "free to use within available service limits)");
+      function fetchPage(side) {
+        return fetchJson(workerBase() + "/fetch-url", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: checked[side] })
+        }, "The URL-fetch Worker").then(function (d) {
+          var text = d && typeof d.text === "string" ? d.text.trim() : "";
+          if (!text)
+            throw new Error("Page " + side + " was fetched but no readable text could be extracted from it " +
+              "(it may need JavaScript or a login). No result was invented — paste the page text instead.");
+          return guardSize(text, "Fetched Page " + side + " text");
+        }).catch(function (e) {
+          var note = rateLimitNote(e, "The URL-fetch Worker");
+          if (note) throw new Error(note + " Or paste the page text instead.");
+          if (e && e.status === 404)
+            throw new Error("Page " + side + " could not be fetched (the Worker reported HTTP 404 — page not found or blocked). Paste its text instead.");
+          throw new Error("Page " + side + ": " + e.message + " You can paste the page text instead.");
+        });
+      }
+      return Promise.all(needFetch.map(fetchPage)).then(function (fetched) {
+        var texts = { A: pasted.A, B: pasted.B };
+        needFetch.forEach(function (side, i) { texts[side] = fetched[i]; });
+        compareReport(texts.A, texts.B, "Page A", "Page B");
+        extra.appendChild(statusNotice(
+          "Fetched text can include menus, footers and cookie notices, which inflate similarity. " +
+          "For a fair reading, paste only the main content of each page."));
+      });
     },
     "citation-generator": function () {
       var d = {
@@ -371,6 +498,12 @@
         doi: val("cDoi").trim(), publisher: val("cPublisher").trim()
       };
       if (!d.title) throw new Error("Add at least the title — or press “Try sample”.");
+      if (d.year && !/^\d{4}$/.test(d.year))
+        throw new Error("Year should be four digits (for example 2024), or left blank for “n.d.”.");
+      if (d.doi && !AC.normalizeDoi(d.doi))
+        throw new Error("That DOI does not look valid (it should start 10.xxxx/). Fix it or clear the DOI field.");
+      if (d.url && !/^https?:\/\/\S+$/i.test(d.url))
+        throw new Error("URL should start with https:// (or http://) and contain no spaces.");
       var style = val("cStyle") || "apa";
       extra.textContent = "";
       extra.appendChild(ACUI.el("h3", null, "All five styles (check against your institution's guide)"));
@@ -379,55 +512,82 @@
       setOut(formatCitation(style, d));
     },
     "doi-isbn-lookup": function () {
-      var id = val("identifier").trim().replace(/^https?:\/\/doi\.org\//, "");
-      if (!id) throw new Error("Enter a DOI (10.xxxx/…) or an ISBN — or press “Try sample”.");
-      setOut("Looking up " + id + " …");
-      var isDoi = /^10\.\d{4,9}\//.test(id);
-      var url = isDoi
-        ? "https://api.crossref.org/works/" + encodeURIComponent(id)
-        : "https://openlibrary.org/isbn/" + encodeURIComponent(id.replace(/[-\s]/g, "")) + ".json";
-      return fetch(url, { headers: { "Accept": "application/json" } })
-        .then(function (r) {
-          if (r.status === 404) throw new Error("No record found for “" + id + "”. Check the " + (isDoi ? "DOI" : "ISBN") + " and try again.");
-          if (!r.ok) throw new Error("Lookup service returned HTTP " + r.status + ". Try again in a minute.");
-          return r.json();
-        })
+      var raw = val("identifier").trim();
+      if (!raw) throw new Error("Enter a DOI (10.xxxx/…) or an ISBN — or press “Try sample”.");
+      var doi = AC.normalizeDoi(raw);
+      var isbn = doi ? null : AC.normalizeIsbn(raw);
+      if (!doi && !isbn)
+        throw new Error("“" + raw + "” is neither a valid DOI (10.xxxx/…) nor a valid ISBN-10/13 (check digit included), so nothing was looked up. Check for typing errors and try again.");
+      var id = doi || isbn;
+      setOut("Looking up " + id + " … (only the " + (doi ? "DOI" : "ISBN") +
+        " is sent, to " + (doi ? "Crossref" : "Open Library") + ")");
+      /* Crossref polite pool: a mailto contact address (the site's
+         public contact email from config) gets higher rate limits
+         and lets Crossref reach the operator about problems. */
+      var mailto = String(CFG.contactEmail || "").trim();
+      var url = doi
+        ? "https://api.crossref.org/works/" + encodeURIComponent(doi) +
+          (mailto ? "?mailto=" + encodeURIComponent(mailto) : "")
+        : "https://openlibrary.org/api/books?bibkeys=ISBN:" + encodeURIComponent(isbn) +
+          "&jscmd=data&format=json";
+      return fetchJson(url, { headers: { "Accept": "application/json" } },
+        doi ? "Crossref" : "Open Library")
         .then(function (data) {
           var d;
-          if (isDoi) {
-            var it = data.message;
+          if (doi) {
+            var it = data && data.message;
+            if (!it) throw new Error("Crossref answered, but without a record for “" + doi + "”. Treat this as not found and check the DOI.");
             d = {
               type: it.type === "book" || it.type === "monograph" ? "book" : "journal",
               author: (it.author || []).map(function (a) {
-                return (a.family || "") + ", " + (a.given || "");
-              }).join("; "),
+                return ((a.family || "") + ", " + (a.given || "")).replace(/^, |, $/g, "");
+              }).filter(Boolean).join("; "),
               title: (it.title && it.title[0]) || "",
               container: (it["container-title"] && it["container-title"][0]) || "",
               year: String(((it.published || it.issued || {})["date-parts"] || [[ "" ]])[0][0] || ""),
               volume: it.volume || "", issue: it.issue || "", pages: it.page || "",
-              doi: it.DOI || id, url: "", publisher: it.publisher || ""
+              doi: it.DOI || doi, url: "", publisher: it.publisher || ""
             };
           } else {
+            var rec = data && data["ISBN:" + isbn];
+            if (!rec)
+              throw new Error("No record found for ISBN " + isbn + " in Open Library. The ISBN itself is valid — the book may simply not be catalogued there. Try the citation generator and type the details yourself.");
             d = {
               type: "book",
-              author: (data.authors || []).map(function (a) { return a.name || ""; }).join("; "),
-              title: data.title || "",
-              container: "", year: (data.publish_date || "").match(/\d{4}/)?.[0] || "",
-              volume: "", issue: "", pages: "", doi: "", url: "",
-              publisher: (data.publishers || []).join(", ")
+              author: (rec.authors || []).map(function (a) { return a.name || ""; })
+                .filter(Boolean).join("; "),
+              title: rec.title || "",
+              container: "",
+              year: (rec.publish_date || "").match(/\d{4}/)?.[0] || "",
+              volume: "", issue: "", pages: "", doi: "",
+              url: rec.url || "",
+              publisher: (rec.publishers || []).map(function (x) { return x.name || x; }).join(", ")
             };
           }
+          if (!d.title)
+            throw new Error("A record was found for “" + id + "” but it has no title, so no citation was built from it. Check the identifier, or enter the details in the citation generator.");
           extra.textContent = "";
-          extra.appendChild(ACUI.el("h3", null, "Found record"));
+          extra.appendChild(ACUI.el("h3", null, "Found record (" + (doi ? "Crossref" : "Open Library") + ")"));
           extra.appendChild(table(["Field", "Value"], [
             ["Title", d.title || "—"], ["Author(s)", d.author || "—"],
             ["Year", d.year || "—"],
             [d.type === "book" ? "Publisher" : "Journal", d.publisher || d.container || "—"]
           ]));
+          extra.appendChild(ACUI.el("p", "hint",
+            "Metadata comes from " + (doi ? "Crossref" : "Open Library") +
+            " and can contain errors — compare it with the title page before submitting."));
           extra.appendChild(ACUI.el("h3", null, "Citations"));
           extra.appendChild(table(["Style", "Reference"],
-            Object.keys(STYLE_NAMES).map(function (s) { return [STYLE_NAMES[s], formatCitation(s, d)]; })));
+            Object.keys(STYLE_NAMES).map(function (st) { return [STYLE_NAMES[st], formatCitation(st, d)]; })));
           setOut(formatCitation("apa", d));
+        })
+        .catch(function (e) {
+          if (e && e.status === 404)
+            throw new Error("No record found for “" + id + "” (" + (doi ? "Crossref" : "Open Library") +
+              " returned 404). The " + (doi ? "DOI" : "ISBN") + " format is valid, so check for a wrong digit or use the citation generator manually.");
+          var note = rateLimitNote(e, doi ? "Crossref" : "Open Library");
+          if (note) throw new Error(note);
+          throw e;
         });
     },
     "bibliography-builder": function () {
@@ -435,8 +595,13 @@
       if (paste) {
         paste.split("\n").forEach(function (line) {
           var p = line.split("|").map(function (s) { return s.trim(); });
-          if (p.length >= 2 && p[1])
-            bibEntries.push({ author: p[0], title: p[1], year: p[2] || "", url: p[3] || "", type: "website", container: "" });
+          if (p.length >= 2 && p[1]) {
+            var entry = { author: p[0], title: p[1], year: p[2] || "", url: p[3] || "", type: "website", container: "" };
+            var dup = bibEntries.some(function (e) {
+              return e.author === entry.author && e.title === entry.title && e.year === entry.year;
+            });
+            if (!dup && bibEntries.length < 500) bibEntries.push(entry);
+          }
         });
         $("bibPaste").value = "";
       }
@@ -486,25 +651,39 @@
     "grammar-checker": function () {
       var text = needText("input");
       if (AC.detectLang(text) === "ur")
-        throw new Error("Grammar checking is not available for Urdu text here. LanguageTool (the free service this tool uses) does not support Urdu. The plagiarism checker, word counter and other tools do handle Urdu.");
-      if (text.length > 19000)
-        throw new Error("Please check at most about 19,000 characters at a time (the free LanguageTool limit per request). Split longer text into parts.");
-      setOut("Sending your text to LanguageTool for checking… (only when you press Run; nothing is stored by this site)");
+        throw new Error("Grammar checking is not available for Urdu text here. LanguageTool (the free service this tool uses) does not support Urdu, so your text was NOT sent anywhere. The plagiarism checker, word counter and other tools do handle Urdu.");
+      /* LanguageTool public endpoint (verified 30 Dec 2026 against
+         dev.languagetool.org/public-http-api.html): POST only, 20
+         requests/IP/minute as a peak, 75KB text/IP/minute, 20KB per
+         request, no availability guarantee, and automated requests
+         are not allowed. So: one explicit Run click = at most one
+         request, never auto-send, never chunk, never auto-retry. */
+      var bytes = AC.utf8Bytes(text);
+      var budget = AC.ltBudget(ltHistory, bytes, Date.now());
+      ltHistory = budget.history;
+      if (!budget.ok && budget.reason === "too-large")
+        throw new Error("This text is " + bytes.toLocaleString() + " bytes (UTF-8). LanguageTool's free public limit is " +
+          AC.LT_LIMITS.perRequestBytes.toLocaleString() + " bytes per check, so it was NOT sent. " +
+          "Split it into parts under that size and check each part with its own Run click, or use languagetool.org directly.");
+      if (!budget.ok)
+        throw new Error("To stay within LanguageTool's free public limits (20 checks and 75KB of text per minute per connection), " +
+          "wait about " + budget.waitSeconds + " second(s) and press Run again. Nothing was sent. " +
+          "Free to use within available service limits.");
+      ltHistory.push({ t: Date.now(), bytes: bytes });
+      setOut("Sending your text to LanguageTool (languagetool.org) for this one check… " +
+        "This happens only because you pressed Run; this site stores nothing, and LanguageTool's own privacy policy applies to the text while they check it.");
       var body = new URLSearchParams({ text: text, language: "auto" });
-      return fetch("https://api.languagetool.org/v2/check", {
+      return fetchJson("https://api.languagetool.org/v2/check", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: body.toString()
-      }).then(function (r) {
-        if (r.status === 429)
-          throw new Error("LanguageTool's free limit for your connection is reached (20 requests/minute). Wait a minute and try again.");
-        if (!r.ok) throw new Error("LanguageTool returned HTTP " + r.status + ". Try again shortly.");
-        return r.json();
-      }).then(function (data) {
-        var matches = data.matches || [];
+      }, "LanguageTool").then(function (data) {
+        var matches = Array.isArray(data.matches) ? data.matches : [];
         extra.textContent = "";
         extra.appendChild(statGrid([[matches.length, "issues found"],
-          [(data.language && data.language.name) || "auto", "detected language"]]));
+          [(data.language && data.language.name) || "auto", "detected language"],
+          [bytes.toLocaleString() + " / " + AC.LT_LIMITS.perRequestBytes.toLocaleString(), "bytes sent (free limit)"]]));
+        extra.appendChild(ltAttribution());
         if (!matches.length) {
           setOut("No grammar or spelling issues found by LanguageTool in this text. That is not a guarantee the text is perfect — read it once yourself too.");
           return;
@@ -530,7 +709,7 @@
               if (idx === -1) idx = cur.indexOf(bad);
               if (idx === -1) { ACUI.toast("That text has already changed — run the check again."); return; }
               $("input").value = cur.slice(0, idx) + rep + cur.slice(idx + bad.length);
-              ACUI.toast("Applied. Run the check again to refresh the list.");
+              ACUI.toast("Applied. Press Run again to refresh the list (each Run sends the text to LanguageTool once).");
             });
             tb.appendChild(b);
           });
@@ -539,9 +718,9 @@
         });
         setOut(matches.length + " issue(s) found:\n" + summary.join("\n"));
       }).catch(function (e) {
-        if (e instanceof TypeError)
-          throw new Error("Could not reach LanguageTool. Check your internet connection and try again.");
-        throw e;
+        var note = rateLimitNote(e, "LanguageTool");
+        if (note) throw new Error(note + " You can also check the text at languagetool.org.");
+        throw new Error(e.message + " You can also check the text at languagetool.org.");
       });
     },
     "word-counter": function () {
@@ -563,7 +742,7 @@
         " sentences · reading time about " + Math.max(1, Math.round(ws.length / 200)) + " minute(s).");
     },
     "readability-checker": function () {
-      var text = needText("input");
+      var text = guardSize(needText("input"), "That text");
       if (AC.detectLang(text) === "ur")
         throw new Error("Readability formulas here (Flesch, Gunning Fog, SMOG) are built for English syllable patterns and do not work for Urdu. For Urdu, use the Word Counter for length and read the text aloud to judge clarity.");
       if (AC.wordCount(text) < 30)
@@ -588,18 +767,22 @@
       extra.appendChild(ACUI.el("p", null, "Overall: " + band(r.flesch) +
         ". A grade of " + r.fleschKincaid + " means roughly that many years of schooling to read comfortably. " +
         "Shorter sentences and simpler words raise the Flesch score. These formulas measure surface features only — they cannot judge whether ideas are clear."));
+      if (r.sentences < 30)
+        extra.appendChild(ACUI.el("p", "hint",
+          "SMOG was designed for samples of about 30 sentences; with " + r.sentences + " it is only a rough guide."));
       setOut("Flesch " + r.flesch + " (" + band(r.flesch) + ") · Grade " + r.fleschKincaid +
         " · Fog " + r.gunningFog + " · SMOG " + r.smog + ".");
     },
     "keyword-density": function () {
-      var text = needText("input");
+      var text = guardSize(needText("input"), "That text");
       var ws = AC.normWords(text);
+      if (!ws.length) throw new Error("That text contains no words to count (only punctuation or symbols).");
       var stop = new Set(("the a an and or of to in is are was were for on with as by at from this that it be has have had not but").split(" "));
       var counts = {};
       [1, 2, 3].forEach(function (n) {
         for (var i = 0; i + n <= ws.length; i++) {
           var gram = ws.slice(i, i + n);
-          if (n === 1 && (stop.has(gram[0]) || gram[0].length < 3)) continue;
+          if (n === 1 && (stop.has(gram[0]) || (gram[0].length < 3 && !/[\u0600-\u06FF]/.test(gram[0])))) continue;
           if (n > 1 && stop.has(gram[0]) && stop.has(gram[n - 1])) continue;
           var key = gram.join(" ");
           counts[key] = (counts[key] || 0) + 1;
@@ -620,12 +803,13 @@
         " in " + ws.length + " words.");
     },
     "paraphrase-summarizer": function () {
-      var text = needText("input");
+      var text = guardSize(needText("input"), "That text");
       var sents = AC.sentences(text);
       if (sents.length < 3) throw new Error("Add at least 3 sentences to summarise.");
       var freq = {};
       AC.normWords(text).forEach(function (w) { if (w.length > 3) freq[w] = (freq[w] || 0) + 1; });
       var ratio = parseFloat(val("ratio") || "0.35");
+      if (!(ratio > 0 && ratio < 1)) ratio = 0.35;
       var keep = Math.max(1, Math.round(sents.length * ratio));
       var scored = sents.map(function (s, i) {
         var ws = AC.normWords(s);
@@ -641,6 +825,7 @@
         [AC.wordCount(text), "original words"], [AC.wordCount(summary), "summary words"],
         [sents.length, "sentences"], [keep, "kept"]
       ]));
+      extra.appendChild(aiStatusNotice());
       extra.appendChild(ACUI.el("h3", null, "Paraphrase workspace"));
       extra.appendChild(ACUI.el("p", "hint",
         "Work sentence by sentence: read one, hide it, write the idea your way, then compare. " +
@@ -650,44 +835,82 @@
         good: "effective, strong", many: "numerous, several", because: "since, as", but: "however, yet",
         also: "additionally, moreover", first: "initially", end: "conclude, finish", start: "begin",
         need: "require", think: "believe, consider", say: "state, argue", find: "discover, identify" };
-      sents.forEach(function (s, i) {
+      var MAX_WORKSPACE = 100;
+      var boxes = [];
+      sents.slice(0, MAX_WORKSPACE).forEach(function (s, i) {
         var item = ACUI.el("div", "sourceItem");
         item.appendChild(ACUI.el("p", null, (i + 1) + ". " + s));
-        var hints = AC.normWords(s).filter(function (w) { return SYN[w]; })
-          .map(function (w) { return w + " → " + SYN[w]; });
+        var seenHint = {};
+        var hints = AC.normWords(s).filter(function (w) {
+          if (!SYN[w] || seenHint[w]) return false;
+          seenHint[w] = 1; return true;
+        }).map(function (w) { return w + " → " + SYN[w]; });
         if (hints.length) item.appendChild(ACUI.el("div", "meta", "Hints: " + hints.join(" · ")));
         var ta = ACUI.el("textarea");
         ta.rows = 2; ta.placeholder = "Your version of sentence " + (i + 1) + "…";
         ta.setAttribute("aria-label", "Your paraphrase of sentence " + (i + 1));
+        boxes.push(ta);
         item.appendChild(ta);
         extra.appendChild(item);
       });
-      var aiBtn = ACUI.el("button", "btn secondary", "AI paraphrase (optional)");
+      if (sents.length > MAX_WORKSPACE)
+        extra.appendChild(ACUI.el("p", "hint",
+          "Workspace shows the first " + MAX_WORKSPACE + " of " + sents.length +
+          " sentences so the page stays responsive. The summary above covers the full text."));
+      var combineBtn = ACUI.el("button", "btn secondary", "Combine my paraphrase");
+      combineBtn.type = "button";
+      combineBtn.addEventListener("click", function () {
+        var mine = boxes.map(function (b) { return b.value.trim(); }).filter(Boolean);
+        if (!mine.length) { ACUI.toast("Write your version in at least one box first."); return; }
+        setOut("My paraphrase (cite the original source):\n" + mine.join(" "));
+        ACUI.toast("Combined " + mine.length + " sentence(s) into the result box — copy or download it from there.");
+      });
+      extra.appendChild(combineBtn);
+      var aiBtn = ACUI.el("button", "btn secondary",
+        workerBase() ? "AI paraphrase (optional, sends text to the site Worker)"
+                     : "AI paraphrase — Setup Required (not enabled)");
       aiBtn.type = "button";
+      aiBtn.disabled = !workerBase();
       aiBtn.addEventListener("click", function () {
-        if (!CFG.workerUrl) {
-          ACUI.toast("AI paraphrase needs the site's Cloudflare Worker with Workers AI enabled — not set up yet. The summariser and workspace above work now.");
+        /* Read the CURRENT input, not the text captured at Run time. */
+        var current = val("input").trim();
+        setError("");
+        if (!current) { setError("Add some text first, then press the AI paraphrase button."); return; }
+        if (current.length > AI_PARAPHRASE_MAX_CHARS) {
+          setError("AI paraphrase accepts up to " + AI_PARAPHRASE_MAX_CHARS.toLocaleString() +
+            " characters per request (yours is " + current.length.toLocaleString() +
+            "). Nothing was sent — split the text, or use the manual workspace above, which has no such limit.");
           return;
         }
         aiBtn.disabled = true;
-        fetch(CFG.workerUrl.replace(/\/$/, "") + "/paraphrase", {
+        var oldLabel = aiBtn.textContent;
+        aiBtn.textContent = "Asking the AI service…";
+        fetchJson(workerBase() + "/paraphrase", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: text.slice(0, 4000) })
-        }).then(function (r) {
-          return r.json().then(function (d) {
-            if (!r.ok) throw new Error(d.error || "AI paraphrase failed");
-            return d;
-          });
-        }).then(function (d) {
-          setOut("AI paraphrase (cite the original source):\n" + d.text);
-        }).catch(function (e) { setError(e.message); })
-          .then(function () { aiBtn.disabled = false; });
+          body: JSON.stringify({ text: current })
+        }, "The AI paraphrase service").then(function (d) {
+          var check = AC.validateAiText(d && d.text, current);
+          if (!check.ok)
+            throw new Error("The AI service returned " +
+              ({ empty: "an empty result", "too-long": "an implausibly long result",
+                 garbled: "garbled text", "too-short": "almost nothing",
+                 unchanged: "your text unchanged" }[check.reason] || "an unusable result") +
+              ", so it was discarded rather than shown as a paraphrase. Try again, or use the manual workspace.");
+          setOut("AI paraphrase — check every sentence against the original and cite the original source:\n" + check.text);
+        }).catch(function (e) {
+          var note = rateLimitNote(e, "The AI paraphrase service");
+          setError((note || e.message) +
+            " The extractive summarizer and manual workspace above still work in your browser.");
+        }).then(function () {
+          aiBtn.disabled = false;
+          aiBtn.textContent = oldLabel;
+        });
       });
       extra.appendChild(aiBtn);
-      setOut("Summary (" + keep + " of " + sents.length + " sentences, extractive — sentences are taken from your text, not rewritten):\n" + summary);
+      setOut("Summary (" + keep + " of " + sents.length + " sentences, extractive — sentences are taken from your text, not rewritten; cite the original if you use them):\n" + summary);
     },
     "writing-pattern-analyzer": function () {
-      var text = needText("input");
+      var text = guardSize(needText("input"), "That text");
       var sents = AC.sentences(text), ws = AC.words(text);
       if (sents.length < 3) throw new Error("Add at least 3 sentences for pattern analysis.");
       var lengths = sents.map(function (s) { return AC.wordCount(s); });
@@ -716,7 +939,7 @@
       ]));
       extra.appendChild(ACUI.el("h3", null, "Sentence lengths"));
       var chart = ACUI.el("div");
-      lengths.forEach(function (l, i) {
+      lengths.slice(0, 200).forEach(function (l, i) {
         var row = ACUI.el("div");
         row.style.display = "flex"; row.style.alignItems = "center"; row.style.gap = "8px";
         var lab = ACUI.el("span", "hint", String(i + 1));
@@ -730,6 +953,8 @@
         chart.appendChild(row);
       });
       extra.appendChild(chart);
+      if (lengths.length > 200)
+        extra.appendChild(ACUI.el("p", "hint", "Chart shows the first 200 of " + lengths.length + " sentences; the statistics cover all of them."));
       if (repeated.length) {
         extra.appendChild(ACUI.el("h3", null, "Repeated sentence openings"));
         extra.appendChild(table(["Opening", "Count"], repeated));
@@ -741,46 +966,73 @@
     "case-converter": function () {
       var text = needText("input");
       var modeC = val("caseMode") || "sentence";
+      /* Urdu/Arabic script has no upper/lower case. Say so instead of
+         silently returning the same text or (snake/camel) deleting it. */
+      if (AC.detectLang(text) === "ur" &&
+          ["upper", "lower", "title", "sentence", "camel", "pascal", "toggle"].indexOf(modeC) !== -1)
+        throw new Error("Urdu script has no capital or small letters, so case conversion does not apply to this text. " +
+          "snake_case and kebab-case still work (they only change spacing).");
       var result;
       switch (modeC) {
         case "upper": result = text.toUpperCase(); break;
         case "lower": result = text.toLowerCase(); break;
         case "title":
-          result = text.toLowerCase().replace(/(^|\s)([a-z])/g, function (_, s, c) { return s + c.toUpperCase(); });
+          result = text.toLowerCase().replace(/(^|\s)(\p{L})/gu,
+            function (_, sp, c) { return sp + c.toUpperCase(); });
           break;
         case "sentence":
-          result = text.toLowerCase().replace(/(^\s*[a-z]|[.!?۔؟]\s+[a-z])/g, function (m) { return m.toUpperCase(); });
+          result = text.toLowerCase().replace(/(^\s*\p{L}|[.!?۔؟]\s+\p{L})/gu,
+            function (m) { return m.toUpperCase(); });
           break;
         case "camel":
-          result = text.toLowerCase().replace(/[^a-zA-Z0-9]+(.)/g, function (_, c) { return c.toUpperCase(); });
+          result = text.toLowerCase()
+            .replace(/[^\p{L}\p{N}]+(\p{L})/gu, function (_, c) { return c.toUpperCase(); })
+            .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
           break;
         case "pascal":
-          result = text.toLowerCase().replace(/(^|[^a-zA-Z0-9]+)(.)/g, function (_, s, c) { return c.toUpperCase(); });
+          result = text.toLowerCase()
+            .replace(/(^|[^\p{L}\p{N}]+)(\p{L})/gu, function (_, sp, c) { return c.toUpperCase(); })
+            .replace(/[^\p{L}\p{N}]+$/gu, "");
           break;
-        case "snake": result = text.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_"); break;
-        case "kebab": result = text.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-"); break;
+        case "snake":
+          result = text.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
+          break;
+        case "kebab":
+          result = text.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+          break;
         case "toggle":
-          result = text.split("").map(function (c) {
+          result = Array.from(text).map(function (c) {
             return c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase();
           }).join("");
           break;
         default: result = text;
       }
       extra.textContent = "";
+      if (!result) throw new Error("Nothing was left after conversion — the text may contain only symbols.");
       setOut(result);
+      if (AC.isUrdu(result)) out.dir = "rtl"; else out.dir = "";
     },
     "text-cleaner": function () {
       var text = val("input");
       if (!text) throw new Error("Paste some text first — or press “Try sample”.");
       var before = text.length;
-      if ($("cleanSpaces").checked) text = text.replace(/[ \t]+/g, " ");
-      if ($("cleanBlankLines").checked) text = text.replace(/\n{3,}/g, "\n\n");
-      if ($("cleanLineBreaks").checked) text = text.replace(/([^\n])\n([^\n])/g, "$1 $2");
-      if ($("cleanTrim").checked) text = text.split("\n").map(function (l) { return l.trim(); }).join("\n").trim();
-      if ($("cleanHidden").checked)
+      if (isChecked("cleanSpaces")) text = text.replace(/[ \t]+/g, " ");
+      if (isChecked("cleanBlankLines")) text = text.replace(/\n{3,}/g, "\n\n");
+      if (isChecked("cleanLineBreaks"))
+        /* Join wrapped lines inside each paragraph, keep blank lines. */
+        text = text.split(/\n\s*\n/).map(function (para) {
+          return para.split("\n").map(function (l) { return l.trim(); }).filter(Boolean).join(" ");
+        }).join("\n\n");
+      if (isChecked("cleanTrim")) text = text.split("\n").map(function (l) { return l.trim(); }).join("\n").trim();
+      if (isChecked("cleanHidden"))
         text = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "").replace(/\u00A0/g, " ");
-      if ($("cleanPunct").checked)
-        text = text.replace(/\s+([,.!?;:])/g, "$1").replace(/([,.!?;:])([A-Za-z])/g, "$1 $2");
+      if (isChecked("cleanPunct"))
+        text = text.replace(/\s+([,.!?;:])/g, "$1")
+          .replace(/([.!?;:])([A-Za-z])/g, function (m, punct, letter, offset, whole) {
+            /* Keep abbreviations (e.g.) and decimals intact. */
+            if (punct === "." && /(^|\s)[A-Za-z]$/.test(whole.slice(0, offset))) return m;
+            return punct + " " + letter;
+          });
       extra.textContent = "";
       extra.appendChild(statGrid([[before, "characters before"], [text.length, "characters after"],
         [AC.wordCount(text), "words"]]));
@@ -825,7 +1077,9 @@
         extra.appendChild(ACUI.el("div", "notice warn",
           )).appendChild(ACUI.el("p", null,
           "Hidden characters are sometimes inserted to fool plagiarism checkers. Removing them does not make copied text original — checkers and teachers can still spot copied wording, and using tricks like this is itself academic dishonesty. Use this tool to clean text you received, not to disguise copying."));
-        extra.appendChild(table(["Character", "Code", "Where", "Context"], found));
+        extra.appendChild(table(["Character", "Code", "Where", "Context"], found.slice(0, 200)));
+        if (found.length > 200)
+          extra.appendChild(ACUI.el("p", "hint", "Showing the first 200 of " + found.length + " characters; the cleaned text below covers all of them."));
       } else {
         extra.appendChild(ACUI.el("p", null, "No hidden or look-alike characters found in this text."));
       }
@@ -836,6 +1090,11 @@
     "image-to-text-ocr": function () {
       var file = $("ocrFile").files[0];
       if (!file) throw new Error("Choose an image first (JPG, PNG, WebP…).");
+      if (file.type && file.type.indexOf("image/") !== 0)
+        throw new Error("That file is not an image (" + file.type + "). Choose a JPG, PNG or WebP image.");
+      var maxMB = (CFG.limits && CFG.limits.maxFileMB) || 10;
+      if (file.size > maxMB * 1024 * 1024)
+        throw new Error("That image is larger than the " + maxMB + " MB limit. Resize or compress it first.");
       var lang = val("ocrLang") || "eng";
       setOut("Loading OCR engine (first use downloads a few MB)…");
       return ACUI.loadScript(ACUI.LIBS.tesseract).then(function () {
@@ -850,7 +1109,7 @@
         var text = (r.data.text || "").trim();
         extra.textContent = "";
         extra.appendChild(statGrid([
-          [Math.round(r.data.confidence) + "%", "OCR confidence"],
+          [isFinite(r.data.confidence) ? Math.round(r.data.confidence) + "%" : "—", "OCR confidence"],
           [AC.wordCount(text), "words recognised"]
         ]));
         if (!text) throw new Error("No text could be recognised in this image. Try a sharper, straighter photo with good light.");
@@ -871,8 +1130,15 @@
   function fileToText(kind) {
     var file = $("fileInput").files[0];
     if (!file) throw new Error("Choose a " + kind.toUpperCase() + " file first.");
+    var ext = (file.name.split(".").pop() || "").toLowerCase();
+    if (ext !== kind)
+      throw new Error("This tool reads " + kind.toUpperCase() + " files, but “" + file.name +
+        "” is a ." + ext + " file. Use the matching converter tool.");
     setOut("Reading " + file.name + " in your browser…");
     return ACUI.readFileText(file).then(function (r) {
+      if (!r.text || !r.text.trim())
+        throw new Error("No text could be extracted from “" + file.name +
+          "”. It may be a scanned/image-only document — try the Image to Text (OCR) tool for scans.");
       extra.textContent = "";
       extra.appendChild(statGrid([[AC.wordCount(r.text), "words extracted"],
         [r.text.length, "characters"]]));
@@ -885,11 +1151,18 @@
   if (tool === "multi-file-compare") {
     $("multiFiles").addEventListener("change", function (e) {
       var files = Array.prototype.slice.call(e.target.files);
+      if (multiDocs.length + files.length > 10) {
+        setError("Compare at most 10 documents at a time (you already have " + multiDocs.length + " loaded).");
+        files = files.slice(0, Math.max(0, 10 - multiDocs.length));
+      }
       setError("");
       var chain = Promise.resolve();
       files.forEach(function (f) {
         chain = chain.then(function () {
-          return ACUI.readFileText(f).then(function (r) { multiDocs.push(r); })
+          return ACUI.readFileText(f).then(function (r) {
+            if (!r.text || !r.text.trim()) throw new Error("No text could be extracted from “" + f.name + "”, so it was not added.");
+            multiDocs.push(r);
+          })
             .catch(function (err) { setError(err.message); });
         });
       });
@@ -903,7 +1176,8 @@
           var rm = ACUI.el("button", "btn small ghost", "Remove");
           rm.type = "button";
           rm.addEventListener("click", function () {
-            multiDocs.splice(i, 1);
+            var idx = multiDocs.indexOf(d);
+            if (idx !== -1) multiDocs.splice(idx, 1);
             row.remove();
           });
           row.appendChild(rm);
@@ -920,8 +1194,25 @@
     $("input").addEventListener("input", function () {
       if ($("input").value.trim()) {
         try { HANDLERS[tool](); setError(""); } catch (e) {}
-      }
+      } else { setOut(""); if (extra) extra.textContent = ""; setError(""); }
     });
+  }
+
+  /* Initial status/disclosure — shown before any Run, and loading
+     this page sends nothing to any external service. */
+  if (extra) {
+    if (tool === "grammar-checker") extra.appendChild(ltAttribution());
+    else if (tool === "paraphrase-summarizer") extra.appendChild(aiStatusNotice());
+    else if (tool === "duplicate-content-checker")
+      extra.appendChild(workerBase()
+        ? statusNotice("URL import status: enabled through the site's Worker (public http/https pages only; " +
+            "free to use within available service limits). Pasting text always works and sends nothing.")
+        : statusNotice("Setup Required: fetching pages by URL needs the site's Cloudflare Worker, which is not " +
+            "configured yet. Paste each page's text instead — that works now, free, in your browser.", true));
+    else if (tool === "doi-isbn-lookup")
+      extra.appendChild(statusNotice(
+        "Lookups send only the DOI to Crossref (with the site's contact email, for Crossref's polite pool) " +
+        "or only the ISBN to Open Library, and only when you press Run. Free to use within available service limits."));
   }
 
   /* common buttons */
@@ -930,38 +1221,51 @@
     setError("");
     runBtn.disabled = true;
     Promise.resolve()
-      .then(function () { return HANDLERS[tool] && HANDLERS[tool](); })
-      .catch(function (e) { setError(e.message); })
+      .then(function () {
+        if (!HANDLERS[tool]) throw new Error("This tool is not available on this page.");
+        return HANDLERS[tool]();
+      })
+      .catch(function (e) { setError((e && e.message) || "Something went wrong. Check your input and try again."); })
       .then(function () { runBtn.disabled = false; });
   });
   var sampleBtn = $("btnSample");
   if (sampleBtn) sampleBtn.addEventListener("click", function () {
     setError("");
     if (SAMPLES[tool]) SAMPLES[tool]();
-    if (runBtn && tool !== "doi-isbn-lookup") runBtn.click();
-    else if (tool === "doi-isbn-lookup") ACUI.toast("Sample DOI filled — press Run to look it up.");
+    /* External-service tools run only on an explicit Run click, so a
+       sample click never sends anything to LanguageTool/Crossref. */
+    if (tool === "grammar-checker")
+      ACUI.toast("Sample filled — press Run to send it to LanguageTool for checking.");
+    else if (tool === "doi-isbn-lookup")
+      ACUI.toast("Sample DOI filled — press Run to look it up on Crossref.");
+    else if (runBtn) runBtn.click();
   });
   var copyBtn = $("btnCopyOut");
   if (copyBtn) copyBtn.addEventListener("click", function () {
-    if (!out.textContent.trim()) { ACUI.toast("Nothing to copy yet — run the tool first."); return; }
+    if (!out || !out.textContent.trim()) { ACUI.toast("Nothing to copy yet — run the tool first."); return; }
     ACUI.copyText(out.textContent);
   });
   var dlBtn = $("btnDownloadOut");
   if (dlBtn) dlBtn.addEventListener("click", function () {
-    if (!out.textContent.trim()) { ACUI.toast("Nothing to download yet — run the tool first."); return; }
+    if (!out || !out.textContent.trim()) { ACUI.toast("Nothing to download yet — run the tool first."); return; }
     ACUI.downloadText(out.textContent, tool + "-result.txt");
   });
   var sendBtn = $("btnSendChecker");
   if (sendBtn) sendBtn.addEventListener("click", function () {
-    var src = $("input") || $("inputA") || out;
-    var text = src ? (src.value != null && src.value ? src.value : src.textContent) : "";
+    var srcIds = ["input", "inputA", "textA", "quote"];
+    var text = "";
+    for (var i = 0; i < srcIds.length && !text.trim(); i++) {
+      var el = $(srcIds[i]);
+      if (el && el.value) text = el.value;
+    }
+    if (!text.trim() && out) text = out.textContent;
     if (!text.trim()) { ACUI.toast("There is no text to send yet."); return; }
     ACUI.sendToChecker(text);
   });
   /* bibliography DOCX + text-to-pdf/docx downloads */
   var bibDocx = $("btnBibDocx");
   if (bibDocx) bibDocx.addEventListener("click", function () {
-    if (!out.textContent.trim()) { ACUI.toast("Build the bibliography first."); return; }
+    if (!out || !out.textContent.trim()) { ACUI.toast("Build the bibliography first."); return; }
     var paras = [{ text: "Bibliography", style: "title" }];
     out.textContent.split(/\n\n+/).forEach(function (p) { paras.push({ text: p }); });
     ACUI.download(AC.makeDocx(paras), "bibliography.docx");
