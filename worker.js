@@ -246,7 +246,7 @@ async function searchTavily(env, phrase) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${env.TAVILY_API_KEY}`,
+        Authorization: `Bearer ${String(env.TAVILY_API_KEY).trim().replace(/^["']|["']$/g, "")}`,
       },
       body: JSON.stringify({
         query: phrase,
@@ -600,6 +600,7 @@ async function handleSearch(request, env, origin) {
   // only successful searches are charged against the monthly cap.
   let creditsUsed = 0;
   const failures = [];
+  let lastFailure = "";
   // Sequential with a small stagger: Tavily free tier allows 100
   // requests/minute account-wide, so bursts must be spread out.
   for (const entry of uncached) {
@@ -618,6 +619,7 @@ async function handleSearch(request, env, origin) {
         throw error;
       }
       failures.push(entry.phrase);
+      lastFailure = error instanceof HttpError ? `${error.code}: ${error.message}` : "unknown";
       entry.freshResults = [];
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -625,7 +627,7 @@ async function handleSearch(request, env, origin) {
   if (uncached.length > 0 && failures.length === uncached.length) {
     await recordUsage(env, { dailyKey, siteDailyKey, monthlyKey, scanSeenKey,
       scansToday, siteScansToday, creditsThisMonth, unitsToCount, creditsUsed, now });
-    throw new HttpError(502, "search_failed", "The search provider could not complete this scan. Try again shortly, or use Compare, Manual or Academic mode.");
+    throw new HttpError(502, "search_failed", `The search provider could not complete this scan (${lastFailure || "no detail"}). Try again shortly, or use Compare, Manual or Academic mode.`);
   }
 
   await recordUsage(env, { dailyKey, siteDailyKey, monthlyKey, scanSeenKey,
