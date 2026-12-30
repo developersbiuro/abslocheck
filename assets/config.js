@@ -16,7 +16,7 @@ window.ABSLOCHECK_CONFIG = {
      the site stays fully usable without it and Web Scan will
      honestly say it is not set up yet.
      Example: "https://absloCheck-search.yourname.workers.dev" */
-  workerUrl: "",
+  workerUrl: "https://abslocheck-search.abslorank.workers.dev",
 
   /* Cloudflare Turnstile site key (public). Leave empty to run
      without Turnstile; the Worker still rate-limits. */
