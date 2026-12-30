@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOI / ISBN Lookup — Free Online | AbsloCheck</title>
+<meta name="description" content="Enter a DOI or ISBN and get the record plus ready-made citations from Crossref and Open Library. Free.">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://check.abslorank.top/tools/doi-isbn-lookup.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AbsloCheck">
+<meta property="og:title" content="DOI / ISBN Lookup — Free Online | AbsloCheck">
+<meta property="og:description" content="Enter a DOI or ISBN and get the record plus ready-made citations from Crossref and Open Library. Free.">
+<meta property="og:url" content="https://check.abslorank.top/tools/doi-isbn-lookup.html">
+<meta property="og:image" content="https://check.abslorank.top/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#14532d">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https:; worker-src 'self' blob:; frame-src https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/icon-192.png">
+<link rel="manifest" href="../manifest.webmanifest">
+<link rel="stylesheet" href="../assets/app.css">
+<script type="application/ld+json">[{"@context": "https://schema.org", "@type": "WebApplication", "name": "DOI / ISBN Lookup", "description": "Enter a DOI or ISBN and get the record plus ready-made citations from Crossref and Open Library. Free.", "url": "https://check.abslorank.top/tools/doi-isbn-lookup.html", "applicationCategory": "EducationalApplication", "operatingSystem": "Any", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}, {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Where do I find a DOI?", "acceptedAnswer": {"@type": "Answer", "text": "On the article's first page or its publisher page, usually near the title. It starts with 10. followed by numbers and a slash."}}, {"@type": "Question", "name": "Is the lookup free?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Crossref and Open Library are free public services; this tool just formats what they return."}}, {"@type": "Question", "name": "What if nothing is found?", "acceptedAnswer": {"@type": "Answer", "text": "Check for typos, then use the Citation Generator and enter details manually."}}]}, {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://check.abslorank.top/index.html"}, {"@type": "ListItem", "position": 2, "name": "All Tools", "item": "https://check.abslorank.top/tools.html"}, {"@type": "ListItem", "position": 3, "name": "DOI / ISBN Lookup", "item": "https://check.abslorank.top/tools/doi-isbn-lookup.html"}]}]</script>
+</head>
+<body data-base="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site"><div class="wrap bar">
+<a class="logo" href="../index.html"><svg width="38" height="38" viewBox="0 0 48 48" role="img" aria-label="AbsloCheck logo"><rect x="2" y="2" width="44" height="44" rx="9" fill="#14532d"/><path d="M15 10h13l7 7v21H15z" fill="#faf8f2"/><path d="M28 10v7h7" fill="#cfd8c9"/><path d="M19 19h10M19 24h10" stroke="#9db3a4" stroke-width="2.4" stroke-linecap="round"/><path d="M19.5 31.5l3.2 3.2 6-6.4" fill="none" stroke="#14532d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span data-site-name>AbsloCheck</span><small>Free plagiarism checker</small></span></a>
+<nav class="main" aria-label="Main"><a href="../index.html" data-i18n="home">Home</a><a href="../tools.html" data-i18n="tools">All Tools</a><a href="../how-it-works.html" data-i18n="how">How It Works</a><a href="../blog/index.html" data-i18n="blog">Blog</a><a href="../faq.html" data-i18n="faq">FAQ</a><a href="../about.html" data-i18n="about">About</a></nav>
+<button class="iconbtn" type="button" data-lang-toggle aria-label="Switch main labels to Urdu">اردو</button>
+<button class="iconbtn" type="button" data-theme-toggle aria-label="Switch to dark mode">◐</button>
+</div></header>
+<main id="main" data-tool="doi-isbn-lookup"><div class="wrap">
+
+<nav class="crumb" aria-label="Breadcrumb"><a href="../index.html">Home</a> › <a href="../tools.html">All Tools</a> › DOI / ISBN Lookup</nav>
+<section class="hero">
+<p class="kicker">Citation tool · Free · No sign-up</p>
+<h1>DOI / ISBN Lookup</h1>
+<p class="lede">Enter a DOI or ISBN and get the record plus ready-made citations from Crossref and Open Library. Free.</p>
+</section>
+<section class="card" aria-label="DOI / ISBN Lookup tool">
+
+<div class="field"><label for="identifier">DOI or ISBN</label><input id="identifier" type="text" placeholder="10.1038/nature12373  or  978-0-13-468599-1"></div>
+<div class="toolbar">
+<button class="btn" type="button" id="btnRun" data-i18n="run">Run</button>
+<button class="btn ghost" type="button" id="btnSample" data-i18n="sample">Try sample</button>
+</div>
+<div class="notice error" id="toolError" hidden role="alert"></div>
+<h2 style="margin-top:1em" data-i18n="result">Result</h2>
+<div class="output" id="output" aria-live="polite"></div>
+<div id="extra" style="margin-top:14px"></div>
+<div class="toolbar">
+<button class="btn small secondary" type="button" id="btnCopyOut" data-i18n="copy">Copy</button>
+<button class="btn small secondary" type="button" id="btnDownloadOut" data-i18n="download">Download</button>
+
+<button class="btn small ghost" type="button" id="btnSendChecker" data-i18n="sendChecker">Send this text to Plagiarism Checker</button>
+</div>
+</section>
+<div class="adSlot" aria-hidden="true"><!-- reserved ad space: only shown when ads are enabled in config --></div>
+<section class="read">
+<h2>About this tool</h2>
+<p>Typing citation details by hand invites errors. Paste a DOI for a journal article or an ISBN for a book and this tool fetches the official record — Crossref for DOIs, Open Library for ISBNs — then formats citations in APA, MLA, Chicago, Harvard and IEEE automatically. Only the identifier is sent to those public databases; your documents stay with you.</p>
+<p>Citation tools format references so borrowed work is credited properly — the simplest defence against plagiarism problems. Always confirm the final format against your institution&#x27;s guide. Like every AbsloCheck tool it is free with no account, works on a phone from 360px wide, and can send its text straight to the plagiarism checker when you are ready for a full scan.</p>
+<h2>How to use it</h2>
+<ol class="tight"><li>Paste the DOI or ISBN (a doi.org link also works).</li><li>Press Run.</li><li>Check the found record matches your source.</li><li>Copy the citation in your style.</li></ol>
+<h2>Honest limits</h2>
+<p>Records are only as good as the publisher&#x27;s metadata; occasionally a year or author initial is wrong in the source data itself. Some older books are missing from Open Library, and a DOI for a book chapter returns chapter details. Always glance at the record before submitting.</p>
+<h2>Getting the best result</h2>
+<p>Students lose marks on references more often for inconsistency than for choosing the wrong style. Whatever DOI / ISBN Lookup produces, keep one style through the whole document, keep author names in the same format, and make sure every in-text citation has a matching entry in the list — and the reverse. If your university publishes its own guide, that guide wins over any generator, including this one; use the output as a fast first draft and spend the saved time checking details like year, volume and page range against the original source.</p>
+<ul class="tight"><li>Copy details from the source itself, not from another bibliography.</li><li>One style per document, from first page to last.</li><li>Check that every in-text citation appears in the reference list.</li><li>Prefer DOIs and stable URLs over search-result links.</li></ul>
+<h2>Frequently asked questions</h2>
+<details><summary>Where do I find a DOI?</summary><p>On the article&#x27;s first page or its publisher page, usually near the title. It starts with 10. followed by numbers and a slash.</p></details><details><summary>Is the lookup free?</summary><p>Yes. Crossref and Open Library are free public services; this tool just formats what they return.</p></details><details><summary>What if nothing is found?</summary><p>Check for typos, then use the Citation Generator and enter details manually.</p></details>
+</section>
+<section>
+<h2>Related tools</h2>
+<div class="toolgrid"><a class="toolcard" href="../tools/citation-generator.html"><span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h14v16H5z"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></svg></span><h3>Citation Generator (APA, MLA, Chicago, Harvard, IEEE)</h3><p>Generate references in APA 7, MLA 9, Chicago, Harvard and IEEE for websites, books, journals and videos. Free.</p></a><a class="toolcard" href="../tools/bibliography-builder.html"><span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h14v16H5z"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></svg></span><h3>Bibliography Builder</h3><p>Build a sorted bibliography in APA, MLA, Chicago, Harvard or IEEE, then copy or download as DOCX. Free.</p></a><a class="toolcard" href="../tools/quote-paraphrase-guide.html"><span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h14v16H5z"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></svg></span><h3>Quote &amp; Paraphrase Guide</h3><p>Format a quote correctly and learn to paraphrase without plagiarising, with a starter and checklist. Free.</p></a></div>
+</section>
+
+</div></main>
+<footer class="site"><div class="wrap">
+<div class="footGrid">
+<div>
+<a class="logo" href="../index.html"><svg width="38" height="38" viewBox="0 0 48 48" role="img" aria-label="AbsloCheck logo"><rect x="2" y="2" width="44" height="44" rx="9" fill="#14532d"/><path d="M15 10h13l7 7v21H15z" fill="#faf8f2"/><path d="M28 10v7h7" fill="#cfd8c9"/><path d="M19 19h10M19 24h10" stroke="#9db3a4" stroke-width="2.4" stroke-linecap="round"/><path d="M19.5 31.5l3.2 3.2 6-6.4" fill="none" stroke="#14532d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span data-site-name>AbsloCheck</span></span></a>
+<p style="color:var(--muted);font-size:.93rem;margin-top:10px">Free plagiarism checking and writing tools for students, teachers and writers. No sign-up, no paid plans. English and Urdu supported.</p>
+<p style="font-size:.93rem">A sister site of <a href="https://pix.abslorank.top">AbsloPix</a> (image &amp; PDF tools) and <a href="https://vid.abslorank.top">AbsloVid</a> (video tools), by <a href="https://abslorank.top/">ABSLORANK</a>.</p>
+</div>
+<div><h3>Popular tools</h3><ul><li><a href="../tools/text-compare.html">Text Compare</a></li><li><a href="../tools/multi-file-compare.html">Multi-File Compare</a></li><li><a href="../tools/self-plagiarism-checker.html">Self-Plagiarism Checker</a></li><li><a href="../tools/duplicate-sentence-finder.html">Duplicate Sentence &amp; Repeated Phrase Finder</a></li><li><a href="../tools/duplicate-content-checker.html">Duplicate Content Checker for Two Web Pages</a></li><li><a href="../tools/citation-generator.html">Citation Generator (APA, MLA, Chicago, Harvard, IEEE)</a></li><li><a href="../tools/doi-isbn-lookup.html">DOI / ISBN Lookup</a></li><li><a href="../tools/bibliography-builder.html">Bibliography Builder</a></li></ul></div>
+<div><h3>Site</h3><ul>
+<li><a href="../tools.html">All tools</a></li>
+<li><a href="../how-it-works.html">How it works</a></li>
+<li><a href="../blog/index.html">Blog</a></li>
+<li><a href="../faq.html">FAQ</a></li>
+<li><a href="../about.html">About</a></li>
+<li><a href="../contact.html">Contact</a></li>
+</ul></div>
+<div><h3>Legal</h3><ul>
+<li><a href="../privacy.html">Privacy Policy</a></li>
+<li><a href="../terms.html">Terms of Use</a></li>
+<li><a href="../disclaimer.html">Disclaimer</a></li>
+</ul></div>
+</div>
+<div class="footBase">
+<span>© <span data-year>2026</span> <span data-site-name>AbsloCheck</span> · <a href="https://abslorank.top/">ABSLORANK</a>, Faisalabad, Pakistan</span>
+<span>Similarity scores are guidance, not proof. Always cite your sources.</span>
+</div>
+</div></footer>
+<script src="../assets/config.js"></script>
+<script src="../assets/core.js"></script>
+<script src="../assets/app.js"></script>
+<script src="../assets/tools.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+{
+  "name": "AbsloCheck \u2014 Free Plagiarism Checker",
+  "short_name": "AbsloCheck",
+  "description": "Free plagiarism checker and writing tools. English and Urdu.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#faf8f2",
+  "theme_color": "#14532d",
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
