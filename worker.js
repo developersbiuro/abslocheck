@@ -966,7 +966,11 @@ async function runSearchBatch(env, origin,
   let creditsUsed = 0;
   const failures = [];
   let lastFailure = null;
-  for (const entry of uncached) {
+  // Phrases run in parallel (batch is at most MAX_PHRASES=6, Tavily free
+  // tier allows 100 requests/minute): raw-content searches take ~15-20s
+  // each, so sequential batches made users wait ~1 minute. Quota was
+  // already reserved above, so parallelism cannot overspend credits.
+  await Promise.all(uncached.map(async (entry) => {
     try {
       const outcome = await runSearch(env, entry.phrase);
       entry.freshResults = outcome.results;
@@ -976,13 +980,8 @@ async function runSearchBatch(env, origin,
       lastFailure = error;
       failures.push(entry.phrase);
       entry.freshResults = [];
-      // Config/auth/busy: stop the batch so the client stops or backs off
-      // instead of burning the remaining phrases against a dead key.
-      if (error instanceof HttpError &&
-          (error.status === 503 || error.code === "search_busy")) break;
     }
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
+  }));
   // Negative refund = provider reported more credits than reserved;
   // settleQuota then adds the difference back onto the monthly counter.
   const refund = creditsNeeded - creditsUsed;
