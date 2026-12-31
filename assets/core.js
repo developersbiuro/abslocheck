@@ -57,7 +57,12 @@
     var parts = [];
     var STARTERS = { The:1, He:1, She:1, It:1, They:1, We:1, You:1, This:1,
       That:1, Then:1, However:1, In:1, On:1, For:1, But:1, And:1, As:1,
-      A:1, An:1, If:1, When:1, After:1, Before:1, There:1, Here:1 };
+      A:1, An:1, If:1, When:1, After:1, Before:1, There:1, Here:1,
+      Tomorrow:1, Yesterday:1, Today:1, Tonight:1, Now:1, Later:1,
+      Meanwhile:1, Finally:1, First:1, Second:1, Third:1, Also:1,
+      Still:1, Yet:1, So:1, Thus:1, Therefore:1, Moreover:1,
+      Furthermore:1, Instead:1, Otherwise:1, Overall:1, Indeed:1,
+      Clearly:1, Recently:1, Currently:1, According:1, I:1 };
     t.split(/\n{2,}/).forEach(function (para) {
       var s = para.replace(/\s+/g, " ").trim();
       if (!s) return;
@@ -65,20 +70,61 @@
       /* Decimals: 3.14 and Urdu-digit ۳۔۵ are not sentence ends. */
       s = s.replace(/([\d\u0660-\u0669\u06F0-\u06F9])\.([\d\u0660-\u0669\u06F0-\u06F9])/g, "$1" + DOT + "$2");
       s = s.replace(/([\u0660-\u0669\u06F0-\u06F9])۔([\u0660-\u0669\u06F0-\u06F9])/g, "$1\u0002$2");
-      /* Multi-dot abbreviations: e.g. i.e. U.S. Ph.D. */
-      s = s.replace(/\b(?:[A-Za-z]\.){2,}/g, function (m) { return m.replace(/\./g, DOT); });
-      /* Initials: J. R. R. Tolkien / J. Tolkien (but not "option A. Then…") */
-      s = s.replace(/\b([A-Z])\.(?=\s+[A-Z]\.)/g, "$1" + DOT);
+      /* Ellipsis trailing into a lowercase continuation is not an end. */
+      s = s.replace(/\.\.\.(?=\s+[a-z])/g, DOT + DOT + DOT);
+      /* e.g. / i.e. (also spaced "e. g.") never end a sentence, so
+         every dot is protected whatever word follows. */
+      s = s.replace(/\b[eE]\.\s*[gG]\.|\b[iI]\.\s*[eE]\./g, function (m) {
+        return m.replace(/\./g, DOT);
+      });
+      /* Domains: example.com / www.example.top are not sentence ends. */
+      s = s.replace(/\b(?:www\.)?[\w-]+\.(?:com|org|net|edu|gov|io|top|pk|co|uk|info|biz|me|ai|dev|app)\b/gi,
+        function (m) { return m.replace(/\./g, DOT); });
+      /* Other multi-dot abbreviations: U.S. U.K. Ph.D. a.m. p.m.
+         Internal dots are always protected; the final dot is also
+         protected unless a typical sentence-starter follows, so
+         "the U.S. economy" stays together but "in the U.S. It …"
+         and "at 9 a.m. Tomorrow …" still split. */
+      s = s.replace(/\b(?:[A-Za-z]{1,3}\.){2,}/g, function (m, offset, whole) {
+        var next = whole.slice(offset + m.length).match(/^\s+([A-Z][a-z]+)/);
+        var protectFinal = !(next && STARTERS[next[1]]);
+        var seen = 0, total = (m.match(/\./g) || []).length;
+        return m.replace(/\./g, function () {
+          seen++;
+          return (seen < total || protectFinal) ? DOT : ".";
+        });
+      });
+      /* Initials: J. R. R. Tolkien / J. Tolkien (but not "option A. Then…").
+         An initial before a lowercase word or punctuation is also an
+         initial, not an end: "Smith, J. et al. (2020)…". */
+      s = s.replace(/\b([A-Z])\.(?=\s+[A-Z]\.|\s+[a-z]|[,;:)\]])/g, "$1" + DOT);
       s = s.replace(/\b([A-Z])\.(?=\s+([A-Z][a-z]+))/g, function (m, letter, next, offset, whole) {
+        /* A sentence-starter next word means this dot ends the
+           sentence even after a protected dot: "in the U.S. It …". */
+        if (STARTERS[next]) return m;
         var before = whole.slice(0, offset);
         if (new RegExp("[A-Z]" + DOT + "\\s*$").test(before)) return letter + DOT;
-        return STARTERS[next] ? m : letter + DOT;
+        return letter + DOT;
       });
-      /* Titles / reference abbreviations before a name or number. */
-      s = s.replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Fig|No|Vol|pp|vs|approx|Dept|Univ|Assn|Bros)\.(?=\s+[\p{L}\p{N}])/giu,
+      /* Titles / reference abbreviations before a name or number:
+         Dr. Ahmed, Mr. Khan, Gen. Grant, vs. Team, Fig. 2, ch. 4. */
+      s = s.replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Fig|Figs|No|Nos|Vol|Vols|pp|vs|approx|Dept|Univ|Assn|Bros|Gen|Sen|Rep|Gov|Capt|Lt|Col|Maj|Sgt|Rev|Hon|Pres|Supt|Det|Insp|Adm|Cmdr|Fr|ch|chap|sec|art|eq|ref|ed|eds|trans|dist|est)\.(?=\s+[\p{L}\p{N}])/giu,
         "$1" + DOT);
-      /* "etc." only continues a sentence before a lowercase word. */
-      s = s.replace(/\betc\.(?=\s+[a-z])/g, "etc" + DOT);
+      /* Month / circa abbreviations only before a number: Jan. 5, ca. 1900. */
+      s = s.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|ca)\.(?=\s+\d)/gi,
+        "$1" + DOT);
+      /* "et al." continues before a lowercase word, number or citation
+         year: "Smith et al. found…", "Smith et al. (2020)…". Before a
+         capital it may end the sentence, so it is left to split. */
+      /* (No /i flag here: it would make [a-z] match capitals too.) */
+      s = s.replace(/\b[Ee]t\s+al\.(?=\s+(?:[a-z]|\d|\())/g, function (m) {
+        return m.replace(/\.$/, DOT);
+      });
+      /* "etc." / "Inc." etc. only continue a sentence before a
+         lowercase word or punctuation: "pens, etc., paper" stays,
+         "pens, etc. Then…" splits. */
+      s = s.replace(/\b([Ee]tc|Inc|Ltd|Corp|Co|inc|ltd|corp|co)\.(?=\s+[a-z]|[,;:)\]])/g,
+        "$1" + DOT);
       var m = s.match(/[^.!?۔؟…]+[.!?۔؟…]+["'”’)]*\s*|[^.!?۔؟…]+$/g) || [s];
       m.forEach(function (x) {
         x = x.split(DOT).join(".").split("\u0002").join("۔").trim();
@@ -161,6 +207,30 @@
     return prev[b.length];
   };
 
+  /* LCS alignment: indexes into `a` matched, in order, against `b`.
+     Only ever called on a sentence vs a ~2x-length candidate window,
+     never vs a whole source, so matched words are real overlapping
+     text from one passage — not words scattered across a document.
+     Returns null when the DP table would be too large. */
+  AC.lcsAlignment = function (a, b) {
+    if (!a.length || !b.length) return [];
+    if (a.length * b.length > 4000000) return null;
+    var dp = [];
+    for (var i = 0; i <= a.length; i++) dp.push(new Array(b.length + 1).fill(0));
+    for (i = 1; i <= a.length; i++)
+      for (var j = 1; j <= b.length; j++)
+        dp[i][j] = a[i - 1] === b[j - 1] ? dp[i - 1][j - 1] + 1
+          : Math.max(dp[i - 1][j], dp[i][j - 1]);
+    var idx = [];
+    i = a.length; j = b.length;
+    while (i > 0 && j > 0) {
+      if (a[i - 1] === b[j - 1]) { idx.push(i - 1); i--; j--; }
+      else if (dp[i - 1][j] >= dp[i][j - 1]) i--;
+      else j--;
+    }
+    return idx.reverse();
+  };
+
   var STOP = new Set(("the a an and or but if then else of at by for with about into through after over between out against during without before under around among is are was were be been being have has had do does did will would shall should can could may might must i you he she it we they this that these those as to in on not no yes so such than too very").split(" "));
   AC.distinctiveScore = function (sentence) {
     var ws = AC.normWords(sentence);
@@ -193,40 +263,158 @@
   /* ---------- document comparison ----------
      userSentences: [string]
      sources: [{id,title,url,text}]
-     opts: {minMatchWords}
-     Returns per-sentence results + source aggregates. A sentence is:
-       exact  — a run of >= minMatchWords and >= 80% of its words appears
-                consecutively in a source, or the whole sentence is inside it
-       close  — longest run >= minMatchWords, or LCS ratio >= 0.6
-       none   — checked, no match at/above the threshold
-     matchedWords counts words covered by the best source run/LCS. */
+     opts: {minMatchWords} ("ignore matches shorter than N words";
+           matchMinWords accepted as an alias)
+     Returns per-sentence results. Matching is passage-based, never
+     whole-source: candidate passages are found through shared
+     3-word shingles, and a sentence is compared only against a
+     window of ~2x its own length around each candidate. Words
+     scattered across a long unrelated source therefore cannot add
+     up to a match. A sentence is:
+       exact  — a consecutive run >= minMatchWords and >= 80% of its
+                words appears in a source window
+       close  — a consecutive run of 4+ words AND >= 60% of the
+                sentence's words align (LCS) inside one window,
+                including >= half its content words; or a verbatim
+                chunk of 8+ consecutive words (copied clause inside
+                a longer sentence), counted as the chunk only
+       none   — checked, no passage at/above the threshold
+     matchedWords / matchedWordIndexes come from the real alignment
+     inside the best window. Matches shorter than minMatchWords are
+     ignored. Extra fields (matchedWordIndexes, windowStart/End in
+     source normalised-word coordinates) are additive; the original
+     fields keep their names and meanings for checker.js. */
   AC.compareSentences = function (userSentences, sources, opts, onProgress) {
     opts = opts || {};
-    var minMatch = opts.minMatchWords || 5;
+    var minMatch = opts.minMatchWords != null ? opts.minMatchWords
+      : (opts.matchMinWords != null ? opts.matchMinWords : 5);
+    minMatch = Math.max(1, Math.floor(minMatch) || 1);
+    function isContent(w) {
+      if (/\d/.test(w)) return true;
+      if (/[^\x00-\x7F]/.test(w)) return true; /* Urdu etc.: no stop list */
+      return !STOP.has(w) && w.length > 2;
+    }
+    /* Index each source once: 3-word shingle -> positions, plus
+       word -> positions for 1-2 word sentences. */
     var srcData = sources.map(function (s) {
-      return { id: s.id, title: s.title, url: s.url, norm: AC.normWords(s.text || "") };
+      var norm = AC.normWords(s.text || "");
+      var shingleIndex = new Map(), wordIndex = new Map();
+      norm.forEach(function (w, i) {
+        var wp = wordIndex.get(w);
+        if (wp) wp.push(i); else wordIndex.set(w, [i]);
+        if (i + 3 <= norm.length) {
+          var key = norm[i] + " " + norm[i + 1] + " " + norm[i + 2];
+          var sp = shingleIndex.get(key);
+          if (sp) sp.push(i); else shingleIndex.set(key, [i]);
+        }
+      });
+      return { id: s.id, title: s.title, url: s.url, norm: norm,
+        shingleIndex: shingleIndex, wordIndex: wordIndex };
     });
     var results = userSentences.map(function (sentence, idx) {
       if (onProgress && idx % 10 === 0) onProgress(idx, userSentences.length);
       var ws = AC.normWords(sentence);
+      var contentTotal = ws.filter(isContent).length;
+      var runNeed = Math.min(ws.length, 4);
+      var chunkNeed = Math.max(8, minMatch);
       var matches = [];
       srcData.forEach(function (src) {
         if (!src.norm.length || !ws.length) return;
-        var run = AC.longestCommonRun(ws, src.norm);
-        /* LCS is quadratic: skip it for very large pairs and rely on
-           the (linear) longest run, rather than freezing the page. */
-        var lcs = run.length >= ws.length ? ws.length
-          : (ws.length * src.norm.length <= 4000000 ? AC.lcsLength(ws, src.norm) : run.length);
-        var matched = Math.max(run.length, Math.round(lcs * 0.9));
-        if (run.length >= minMatch || (ws.length >= minMatch && lcs / ws.length >= 0.6)) {
-          matches.push({
-            sourceId: src.id, runLength: run.length, lcs: lcs,
-            matchedWords: Math.min(matched, ws.length),
-            ratio: ws.length ? Math.min(matched, ws.length) / ws.length : 0
-          });
+        var bestForSource = null;
+        function consider(entry) {
+          if (!bestForSource || entry.matchedWords > bestForSource.matchedWords ||
+              (entry.matchedWords === bestForSource.matchedWords &&
+               entry.runLength > bestForSource.runLength))
+            bestForSource = entry;
         }
+        if (ws.length < 3) {
+          /* Tiny sentence: only a verbatim contiguous occurrence
+             counts, and only if it is not below minMatchWords. */
+          if (ws.length < minMatch) return;
+          var positions = src.wordIndex.get(ws[0]) || [];
+          for (var p = 0; p < positions.length; p++) {
+            var at = positions[p], ok = true;
+            for (var k = 1; k < ws.length; k++)
+              if (src.norm[at + k] !== ws[k]) { ok = false; break; }
+            if (ok) {
+              consider({ sourceId: src.id, runLength: ws.length, lcs: ws.length,
+                matchedWords: ws.length, ratio: 1,
+                matchedWordIndexes: ws.map(function (_, i2) { return i2; }),
+                windowStart: at, windowEnd: at + ws.length });
+              break;
+            }
+          }
+          if (bestForSource) matches.push(bestForSource);
+          return;
+        }
+        /* Candidate passages: shared 3-word shingles vote for an
+           alignment offset (source position - sentence position).
+           Shingles occurring >60 times in the source are boilerplate
+           and do not seed candidates; if every shared shingle is
+           that common, fall back to the rarest one's first hits. */
+        var offsetHits = new Map(), rarest = null;
+        for (var i = 0; i + 3 <= ws.length; i++) {
+          var hits = src.shingleIndex.get(ws[i] + " " + ws[i + 1] + " " + ws[i + 2]);
+          if (!hits) continue;
+          if (!rarest || hits.length < rarest.hits.length)
+            rarest = { at: i, hits: hits };
+          if (hits.length > 60) continue;
+          for (var h = 0; h < hits.length; h++) {
+            var off = hits[h] - i;
+            offsetHits.set(off, (offsetHits.get(off) || 0) + 1);
+          }
+        }
+        var offsets = Array.from(offsetHits.entries())
+          .sort(function (a, b) { return b[1] - a[1] || a[0] - b[0]; })
+          .map(function (e) { return e[0]; });
+        if (!offsets.length && rarest)
+          offsets = rarest.hits.slice(0, 10).map(function (pos) { return pos - rarest.at; });
+        /* Top windows only, suppressing near-duplicate offsets whose
+           windows would overlap almost entirely. */
+        var picked = [];
+        for (var o = 0; o < offsets.length && picked.length < 10; o++) {
+          var cand = offsets[o];
+          if (picked.some(function (q) { return Math.abs(q - cand) < ws.length; }))
+            continue;
+          picked.push(cand);
+        }
+        picked.forEach(function (offset) {
+          var start = Math.max(0, offset - Math.floor(ws.length / 2));
+          var end = Math.min(src.norm.length,
+            offset + ws.length + Math.ceil(ws.length / 2));
+          var windowWords = src.norm.slice(start, end);
+          var run = AC.longestCommonRun(ws, windowWords);
+          if (run.length < runNeed) return;
+          var alignment = AC.lcsAlignment(ws, windowWords);
+          var lcs = alignment ? alignment.length : run.length;
+          var runIndexes = [];
+          for (var r = 0; r < run.length; r++) runIndexes.push(run.start + r);
+          var matchedContent = (alignment || runIndexes)
+            .filter(function (ix) { return isContent(ws[ix]); }).length;
+          var runContent = runIndexes
+            .filter(function (ix) { return isContent(ws[ix]); }).length;
+          var contentOk = contentTotal < 4 ||
+            (matchedContent >= Math.min(3, contentTotal) &&
+             matchedContent / contentTotal >= 0.5);
+          var closeOk = run.length >= runNeed && lcs / ws.length >= 0.6 &&
+            lcs >= minMatch && contentOk;
+          var chunkOk = run.length >= chunkNeed && run.length >= minMatch &&
+            (contentTotal < 4 || runContent >= 4);
+          if (!closeOk && !chunkOk) return;
+          var matchedWords = closeOk ? lcs : run.length;
+          consider({
+            sourceId: src.id, runLength: run.length, lcs: lcs,
+            matchedWords: Math.min(matchedWords, ws.length),
+            ratio: Math.min(matchedWords, ws.length) / ws.length,
+            matchedWordIndexes: closeOk && alignment ? alignment : runIndexes,
+            windowStart: start, windowEnd: end
+          });
+        });
+        if (bestForSource) matches.push(bestForSource);
       });
-      matches.sort(function (a, b) { return b.matchedWords - a.matchedWords; });
+      matches.sort(function (a, b) {
+        return b.matchedWords - a.matchedWords || b.runLength - a.runLength;
+      });
       var best = matches[0] || null;
       var label = "none";
       if (best) label = (best.runLength >= Math.max(minMatch, ws.length * 0.8)) ? "exact" : "close";
@@ -277,8 +465,12 @@
     var containment = inter / Math.min(sa.size, sb.size);
     /* Sentence-level matched words is the headline number users understand. */
     var sents = AC.sentences(textA);
+    /* minMatchWords 3 (not 5): a short sentence copied verbatim is a
+       real match in a document comparison, and the 4-word-run /
+       60%-window rules in compareSentences still stop scattered
+       common words from counting. */
     var res = AC.compareSentences(sents, [{ id: "b", title: "B", url: "", text: textB }],
-      { minMatchWords: Math.max(1, Math.min(5, a.length)) });
+      { minMatchWords: Math.max(1, Math.min(3, a.length)) });
     var t = AC.totals(res, []);
     return {
       similarity: t.similarity, jaccard: Math.round(jac * 1000) / 10,

@@ -49,11 +49,17 @@ a:hover{color:var(--green-ink)}
 img,svg,video,iframe{max-width:100%}
 :focus-visible{outline:3px solid var(--green-2);outline-offset:2px;border-radius:4px}
 .wrap{max-width:var(--max);margin:0 auto;padding:0 16px}
-.read{max-width:var(--read)}
+/* Narrow reading blocks are centred in the full content width, so they
+   line up as one column instead of leaving an empty right-hand strip
+   next to full-width tool cards. */
+.read{max-width:var(--read);margin-left:auto;margin-right:auto}
 .skip{position:absolute;left:-999px;top:0;background:var(--green);color:#fff;padding:10px 16px;z-index:99}
 html[data-theme="dark"] .skip{color:#0e1a10}
 .skip:focus{left:8px;top:8px}
 [dir="rtl"]{text-align:right;font-family:var(--sans)}
+/* The hidden attribute must always win over component display rules
+   (.btn{display:inline-flex}, .card, .modePanel, .notice, ...).
+   Without this, Cancel/Resume and other pre-scan controls show. */
 [hidden]{display:none!important}
 
 /* header */
@@ -72,9 +78,10 @@ nav.main a[aria-current="page"]{color:var(--green-ink);font-weight:700;box-shado
   cursor:pointer;color:var(--ink);font-size:.92rem;padding:6px 10px;font-family:var(--sans);flex:none}
 .iconbtn:hover{background:var(--paper-2)}
 .iconbtn[data-theme-toggle]{font-size:1.15rem;line-height:1}
-/* hamburger: injected by app.js; hidden on desktop. The mobile panel rules
-   only apply under html.js-nav (added by app.js), so without JS the nav
-   simply wraps and stays usable. */
+/* hamburger: injected by app.js; hidden on desktop. On mobile the nav
+   is collapsed in CSS itself (not only after app.js runs), so the
+   header never flashes at wrapped-nav height; a <noscript> style in
+   the page template re-shows the nav when JS is unavailable. */
 .navToggle{display:none;align-items:center;justify-content:center;flex:none;
   min-width:48px;min-height:48px;padding:10px;background:none;border:1px solid var(--line);
   border-radius:8px;cursor:pointer;color:var(--ink)}
@@ -86,15 +93,20 @@ nav.main a[aria-current="page"]{color:var(--green-ink);font-weight:700;box-shado
 .navToggle[aria-expanded="true"] .bars span:nth-child(2){opacity:0}
 .navToggle[aria-expanded="true"] .bars span:nth-child(3){transform:translateY(-7.5px) rotate(-45deg)}
 @media(max-width:860px){
+  /* Compact one-row header: logo, Urdu, theme and menu stay on a
+     single row (the open nav panel is the only thing that wraps,
+     to its own full-width row below). */
+  .bar{gap:6px;min-height:56px;padding-top:4px;padding-bottom:4px}
+  .logo{min-height:48px}
   .navToggle{display:inline-flex}
-  html.js-nav nav.main{display:none}
-  html.js-nav nav.main.open{display:flex;flex-direction:column;flex-wrap:nowrap;
+  nav.main{display:none}
+  nav.main.open{display:flex;flex-direction:column;flex-wrap:nowrap;
     flex:1 1 100%;order:10;gap:0;margin-top:6px;padding:6px 0 8px;
     border-top:1px solid var(--line)}
-  html.js-nav nav.main.open a{min-height:52px;padding:12px 10px;font-size:1.02rem;
+  nav.main.open a{min-height:52px;padding:12px 10px;font-size:1.02rem;
     border-radius:8px;border-bottom:1px solid var(--line-soft)}
-  html.js-nav nav.main.open a:last-child{border-bottom:0}
-  html.js-nav nav.main.open a[aria-current="page"]{box-shadow:inset 4px 0 0 var(--green-2);
+  nav.main.open a:last-child{border-bottom:0}
+  nav.main.open a[aria-current="page"]{box-shadow:inset 4px 0 0 var(--green-2);
     background:var(--green-tint)}
 }
 
@@ -105,11 +117,18 @@ nav.main a[aria-current="page"]{color:var(--green-ink);font-weight:700;box-shado
   background:var(--green);color:#fff;transition:background .15s;max-width:100%}
 html[data-theme="dark"] .btn{background:var(--green);color:#0e1a10;border-color:var(--green)}
 .btn:hover{background:var(--green-2);color:#fff}
-html[data-theme="dark"] .btn:hover{color:#0e1a10}
+html[data-theme="dark"] .btn:hover{background:var(--green-2);color:#0e1a10}
 .btn.secondary{background:transparent;color:var(--green-ink)}
 .btn.secondary:hover{background:var(--green-tint);color:var(--green-ink)}
 .btn.ghost{background:transparent;border-color:var(--line);color:var(--ink-soft);font-weight:550}
 .btn.ghost:hover{background:var(--paper-2);color:var(--ink)}
+/* Dark mode: only the primary button is solid bright green. The
+   html[data-theme] .btn rule above outranks .btn.secondary/.ghost,
+   so restate those variants at matching-or-higher specificity. */
+html[data-theme="dark"] .btn.secondary{background:transparent;color:var(--green-ink);border-color:var(--green)}
+html[data-theme="dark"] .btn.secondary:hover{background:var(--green-tint);color:var(--green-ink)}
+html[data-theme="dark"] .btn.ghost{background:transparent;color:var(--ink-soft);border-color:var(--line)}
+html[data-theme="dark"] .btn.ghost:hover{background:var(--paper-2);color:var(--ink)}
 .btn.small{min-height:44px;padding:8px 16px;font-size:.94rem}
 .btn[disabled]{opacity:.55;cursor:not-allowed}
 textarea,input[type="text"],input[type="url"],input[type="number"],input[type="search"],select{
@@ -135,10 +154,16 @@ label{font-weight:600;font-size:.95rem;display:block;margin-bottom:6px}
 
 /* layout pieces */
 main{padding:22px 0 56px}
-.hero{padding:10px 0 4px}
+/* Intro hero uses the same centred reading column as .read blocks;
+   the checker/tool cards below it stay full width. */
+.hero{padding:10px 0 4px;max-width:var(--read);margin-left:auto;margin-right:auto}
 .hero .kicker{font-size:.8rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--green-2);margin-bottom:8px}
 .hero p.lede{font-size:1.12rem;color:var(--ink-soft);max-width:44rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin:18px 0;box-shadow:var(--shadow)}
+/* A heading that opens a card (e.g. Recent scans) needs no extra
+   top margin on top of the card padding. */
+.card>h2:first-child,.card>h3:first-child{margin-top:0}
+.viewAllWrap{text-align:center;margin:20px 0 4px}
 .notice{border:1px solid var(--line);border-left:5px solid var(--green-2);background:var(--green-tint);
   border-radius:8px;padding:14px 16px;margin:16px 0;font-size:.96rem;overflow-wrap:anywhere}
 .notice.warn{background:var(--warn-bg);border-left-color:var(--close-line)}
@@ -187,6 +212,12 @@ pre{background:var(--paper-2);border:1px solid var(--line);border-radius:9px;pad
 
 /* checker */
 #checker{border-top:4px solid var(--green);padding:22px}
+/* Previous results kept visible after a new scan fails are dimmed
+   and labelled (banner inserted by checker.js), never passed off
+   as the result of the latest attempt. */
+.staleBanner{margin:16px 0}
+#results.staleResults>*:not(.staleBanner),
+#manualResults.staleResults>*:not(.staleBanner){opacity:.62}
 .modeTabs{display:flex;gap:6px;flex-wrap:wrap;margin:16px 0 0}
 .modeTabs button{flex:1 1 150px;min-height:58px;padding:10px 12px;border:1.5px solid var(--line);
   background:var(--paper-2);color:var(--ink-soft);border-radius:10px 10px 0 0;cursor:pointer;
@@ -263,9 +294,16 @@ html[data-theme="dark"] #editor{background:var(--paper-2)}
 /* footer */
 footer.site{border-top:2px solid var(--ink);background:var(--paper-2);padding:34px 0 26px;margin-top:20px}
 .footGrid{display:grid;gap:24px}
-@media(min-width:560px){.footGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
-@media(min-width:900px){.footGrid{grid-template-columns:2fr 1fr 1fr 1fr}}
+@media(min-width:560px){.footGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  /* Popular tools in two short columns instead of one tall list. */
+  .footTools{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:16px}}
+/* Column widths sized to their content (brand text / 8 tools in
+   2 columns / 6 site links / legal + sister sites) so the four
+   columns end at roughly the same height. */
+@media(min-width:900px){.footGrid{grid-template-columns:minmax(0,1.35fr) minmax(0,1.9fr) minmax(0,1fr) minmax(0,.85fr)}
+  .footGrid li a{min-height:38px}}
 footer h3{font-size:.85rem;text-transform:uppercase;letter-spacing:.1em;font-family:var(--sans);color:var(--muted);margin-top:0}
+footer h3:not(:first-child){margin-top:12px}
 footer ul{list-style:none;margin:0;padding:0}
 footer li{margin:0}
 footer a{color:var(--ink-soft);text-decoration:none;font-size:.95rem}
@@ -326,6 +364,13 @@ body.ads-on .adSlot{display:block;min-height:100px;margin:22px auto;max-width:72
 }
 @media(max-width:380px){
   .wrap{padding:0 12px}
+  /* Keep logo + Urdu/English + theme + menu on one row even at
+     320px with the wider "English" label (was wrapping to 104px). */
+  .bar{gap:4px}
+  .logo{font-size:1.08rem;gap:6px}
+  .logo svg{width:30px;height:30px}
+  .iconbtn{padding:6px 7px}
+  .navToggle{min-width:44px;min-height:44px;padding:9px}
   .card,#checker,.modePanel{padding-left:12px;padding-right:12px}
   .btn{padding-left:14px;padding-right:14px}
   .modeTabs button{flex-basis:min(68vw,200px)}

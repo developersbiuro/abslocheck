@@ -9,9 +9,14 @@
  * Endpoints (response shapes are what assets/checker.js + tools.js read)
  *   GET  /health      -> { ok, service, searchConfigured, aiConfigured,
  *                          freeOnly, quotaBackend, turnstileConfigured }
- *   POST /search      -> { phrases[<=6], scanId?, scanUnits?, turnstileToken? }
+ *   POST /search      -> { phrases[<=6], scanId?, scanUnits?,
+ *                          turnstileToken? (first batch) | scanToken? (later) }
  *                        { results:[{title,url,content,phrase}],
- *                          creditsUsed, cached, cachedPhrases, failedPhrases? }
+ *                          creditsUsed, cached, cachedPhrases, failedPhrases?,
+ *                          scanToken? (only when Turnstile is configured) }
+ *                        `content` is a <=8,000-char excerpt of the page's
+ *                        raw text centred on the phrase when Tavily returns
+ *                        raw content, else the search snippet (<=2,000).
  *   POST /fetch-url   -> { url }  { title, url, text } (<=20k chars)
  *   POST /paraphrase  -> { text } { paraphrase, text, model } or 501 disabled
  *   Errors            -> { error, code, resetAt?, providerStatus? }
@@ -53,6 +58,12 @@
  *   AI           AI   optional Workers AI binding (/paraphrase)
  *   TAVILY_API_KEY   secret, required for /search
  *   TURNSTILE_SECRET secret, optional; if set /search needs a valid token
+ *                    on the first batch, then the signed scanToken it
+ *                    returns (Turnstile tokens are single-use, so later
+ *                    batches must NOT resend the Turnstile token)
+ *   SCAN_TOKEN_SECRET secret, OPTIONAL override for signing scanTokens;
+ *                    unset = key derived from TURNSTILE_SECRET (no setup)
+ *   SCAN_TOKEN_TTL_SECONDS var, optional, default 1800 (clamped 60-3600)
  *   ALLOWED_ORIGIN   var, comma list, default https://check.abslorank.top
  *   SEARCH_PROVIDER  var, only "tavily" is implemented
  *   FREE_ONLY        var, default "true"
@@ -103,6 +114,9 @@ const SEARCH_TIMEOUT_MS = 15000;
 const TURNSTILE_TIMEOUT_MS = 8000;
 const AI_TIMEOUT_MS = 30000;
 const CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
+const MAX_SNIPPET_CHARS = 2000; // Tavily `content` chunks, as before
+const MAX_RESULT_CONTENT_CHARS = 8000; // raw-text excerpt cap per result
+const DEFAULT_SCAN_TOKEN_TTL_SECONDS = 1800; // 30 min, renewed per batch
 
 // ---------------------------------------------------------------- helpers
 
@@ -183,6 +197,10 @@ function errorResponse(error, origin) {
     const body = { error: error.message, code: error.code };
     if (error.resetAt) body.resetAt = error.resetAt;
     if (error.providerStatus) body.providerStatus = error.providerStatus;
+    // Post-auth failures (quota, provider busy) still hand back the scan
+    // token: the single-use Turnstile token is already spent, so a client
+    // retry needs the scanToken to get back in.
+    if (error.scanToken) body.scanToken = error.scanToken;
     const headers = error.retryAfter
       ? { "Retry-After": String(error.retryAfter) }
       : {};
@@ -513,9 +531,61 @@ async function settleQuota(env, refundCredits, now) {
 // ---------------------------------------------------------- search (Tavily)
 // Official shape: POST https://api.tavily.com/search, header
 // Authorization: Bearer <key>, JSON { query, search_depth:"basic",
-// max_results, include_answer:false }. Basic search = 1 credit.
+// max_results, include_answer:false, include_raw_content:"text" }.
+// Credit maths (Tavily docs, checked 31 Dec 2026): cost is set by search
+// depth only — basic = 1 credit/request, advanced = 2 — and the credits
+// page lists no surcharge for include_raw_content, so raw page text rides
+// on the same 1 credit. auto_parameters is pinned false because it may
+// silently upgrade depth to advanced (2 credits). include_usage asks
+// Tavily to report the actual credits so counting stays honest if their
+// pricing ever changes. Caps are unchanged: 900/month reserved at
+// 1 credit per uncached phrase, refunded for failures.
+// Sources: https://docs.tavily.com/documentation/api-credits
+//          https://docs.tavily.com/sdk/python/reference
 // (api_key in the body also exists in Tavily docs; the Bearer header is
 // the documented primary auth and keeps the key out of request bodies.)
+
+/** Index of `phrase` in `text`, case/whitespace-insensitive; tries the
+ *  whole phrase, then its first 8 / 5 words (pages often differ later). */
+function findPhraseIndex(text, phrase) {
+  const words = phrase.split(/\s+/).filter(Boolean);
+  for (const count of [words.length, 8, 5]) {
+    if (count < 1 || count > words.length) continue;
+    const pattern = words.slice(0, count)
+      .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+");
+    const match = new RegExp(pattern, "i").exec(text);
+    if (match) return match.index;
+    if (count === words.length && words.length <= 5) break;
+  }
+  return -1;
+}
+
+/** Cap raw page text at MAX_RESULT_CONTENT_CHARS, centred on the phrase
+ *  (1/3 of the window before it) so the matched passage survives the cut.
+ *  No phrase hit: keep the relevant snippet first, then the page head. */
+function excerptAroundPhrase(raw, phrase, snippet) {
+  const text = raw.trim();
+  if (text.length <= MAX_RESULT_CONTENT_CHARS) return text;
+  const at = findPhraseIndex(text, phrase);
+  if (at === -1) {
+    const head = snippet ? `${snippet.trim()}\n\n` : "";
+    return (head + text).slice(0, MAX_RESULT_CONTENT_CHARS);
+  }
+  let start = Math.max(0, at - Math.floor(MAX_RESULT_CONTENT_CHARS / 3));
+  let end = Math.min(text.length, start + MAX_RESULT_CONTENT_CHARS);
+  start = Math.max(0, end - MAX_RESULT_CONTENT_CHARS);
+  // Snap to word boundaries so no half-word is compared.
+  if (start > 0) {
+    const space = text.indexOf(" ", start);
+    if (space !== -1 && space < at) start = space + 1;
+  }
+  if (end < text.length) {
+    const space = text.lastIndexOf(" ", end);
+    if (space > start) end = space;
+  }
+  return text.slice(start, end);
+}
 
 function searchProviderName(env) {
   const name = typeof env.SEARCH_PROVIDER === "string" && env.SEARCH_PROVIDER.trim()
@@ -545,8 +615,11 @@ async function searchTavily(env, phrase) {
       body: JSON.stringify({
         query: phrase,
         search_depth: "basic",
+        auto_parameters: false,
         max_results: 5,
         include_answer: false,
+        include_raw_content: "text",
+        include_usage: true,
       }),
     }, SEARCH_TIMEOUT_MS);
   } catch (error) {
@@ -586,15 +659,31 @@ async function searchTavily(env, phrase) {
     throw new HttpError(502, "search_provider_error",
       "Search provider returned an unexpected response shape. Try again shortly.");
   }
-  return data.results
+  const results = data.results
     .filter((item) => item && typeof item.url === "string" &&
       /^https?:\/\//i.test(item.url))
-    .map((item) => ({
-      title: typeof item.title === "string" ? item.title.slice(0, 300) : "",
-      url: item.url,
-      content: typeof item.content === "string" ? item.content.slice(0, 2000) : "",
-      phrase,
-    }));
+    .map((item) => {
+      const snippet = typeof item.content === "string"
+        ? item.content.slice(0, MAX_SNIPPET_CHARS) : "";
+      const raw = typeof item.raw_content === "string" ? item.raw_content : "";
+      return {
+        title: typeof item.title === "string" ? item.title.slice(0, 300) : "",
+        url: item.url,
+        // Same `content` field the client already reads: raw excerpt when
+        // Tavily returned one, snippet otherwise. No client change needed.
+        content: raw.trim()
+          ? excerptAroundPhrase(raw, phrase, snippet)
+          : snippet,
+        phrase,
+      };
+    });
+  const reported = Number(data.usage?.credits);
+  return {
+    results,
+    // Basic search = 1; trust Tavily's own usage report when present so a
+    // future price change is counted, not silently absorbed.
+    credits: Number.isFinite(reported) && reported > 0 ? reported : 1,
+  };
 }
 
 async function runSearch(env, phrase) {
@@ -616,7 +705,10 @@ function cacheStore() {
 }
 async function cacheKeyForPhrase(phrase) {
   const hash = await sha256Hex(phrase.trim().toLowerCase());
-  return new Request(`https://absloCheck-cache.internal/search/${hash}`);
+  // v2: entries cached before raw content was requested hold snippets
+  // only; a new key namespace stops them masking the richer excerpts
+  // for the rest of their 7-day TTL.
+  return new Request(`https://absloCheck-cache.internal/search/v2-raw/${hash}`);
 }
 async function readCachedResults(phrase) {
   const cache = cacheStore();
@@ -625,7 +717,18 @@ async function readCachedResults(phrase) {
     const hit = await cache.match(await cacheKeyForPhrase(phrase));
     if (!hit) return null;
     const data = await hit.json().catch(() => null);
-    return Array.isArray(data?.results) ? data.results : null;
+    if (!Array.isArray(data?.results)) return null;
+    // Re-cap on read: cached shape is never trusted blindly.
+    return data.results
+      .filter((item) => item && typeof item.url === "string" &&
+        /^https?:\/\//i.test(item.url))
+      .map((item) => ({
+        title: typeof item.title === "string" ? item.title.slice(0, 300) : "",
+        url: item.url,
+        content: typeof item.content === "string"
+          ? item.content.slice(0, MAX_RESULT_CONTENT_CHARS) : "",
+        phrase: typeof item.phrase === "string" ? item.phrase : phrase,
+      }));
   } catch { return null; }
 }
 async function writeCachedResults(phrase, results) {
@@ -640,10 +743,103 @@ async function writeCachedResults(phrase, results) {
   } catch { /* best effort */ }
 }
 
-// --------------------------------------------------------------- Turnstile
+// ------------------------------------------------- Turnstile + scan token
+// Turnstile tokens are single-use, but one Web Scan is several /search
+// batches — resending the token fails batch 2. So: batch 1 presents the
+// Turnstile token, the Worker verifies it ONCE and returns a short-lived
+// HMAC-signed scanToken bound to the hashed IP + scanId; later batches
+// present scanToken instead. Each successful batch returns a fresh
+// scanToken (sliding renewal), and post-auth errors carry one too, so a
+// busy-retry never needs the spent Turnstile token. Signing key derives
+// from TURNSTILE_SECRET (domain-separated hash) — no new setup; an
+// optional SCAN_TOKEN_SECRET overrides it. Turnstile not configured =
+// no token issued or required, behaviour exactly as before.
+
+function base64UrlEncode(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlDecode(text) {
+  const padded = text.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (text.length % 4)) % 4);
+  const binary = atob(padded); // throws on garbage; caller converts
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+
+async function scanTokenKey(env) {
+  const material = cleanSecret(env.SCAN_TOKEN_SECRET) ||
+    cleanSecret(env.TURNSTILE_SECRET);
+  const derived = await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(`absloCheck-scan-token-v1\0${material}`));
+  return crypto.subtle.importKey(
+    "raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+}
+
+async function issueScanToken(env, ipHash, scanId, now = new Date()) {
+  const ttl = parsePositiveInt(env.SCAN_TOKEN_TTL_SECONDS,
+    DEFAULT_SCAN_TOKEN_TTL_SECONDS, 3600);
+  const iat = Math.floor(now.getTime() / 1000);
+  const payload = { v: 1, iat, exp: iat + Math.max(60, ttl), iph: ipHash, sid: scanId };
+  const payloadPart = base64UrlEncode(
+    new TextEncoder().encode(JSON.stringify(payload)));
+  const signature = await crypto.subtle.sign("HMAC", await scanTokenKey(env),
+    new TextEncoder().encode(`v1.${payloadPart}`));
+  return `v1.${payloadPart}.${base64UrlEncode(new Uint8Array(signature))}`;
+}
+
+function scanTokenError(code, message) {
+  return new HttpError(403, code, message);
+}
+
+async function verifyScanToken(env, token, ipHash, scanId, now = new Date()) {
+  const invalid = () => scanTokenError("scan_token_invalid",
+    "The scan token is not valid. Reload the page and run the scan again.");
+  if (typeof token !== "string" || token.length > 2048) throw invalid();
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") throw invalid();
+  let payload;
+  let signature;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[1])));
+    signature = base64UrlDecode(parts[2]);
+  } catch { throw invalid(); }
+  const expected = new Uint8Array(await crypto.subtle.sign(
+    "HMAC", await scanTokenKey(env),
+    new TextEncoder().encode(`v1.${parts[1]}`)));
+  // Constant-time compare (length first; HMAC-SHA256 is always 32 bytes).
+  let diff = signature.length ^ expected.length;
+  for (let i = 0; i < Math.min(signature.length, expected.length); i += 1) {
+    diff |= signature[i] ^ expected[i];
+  }
+  if (diff !== 0) throw invalid();
+  if (!payload || payload.v !== 1 ||
+      !Number.isFinite(payload.iat) || !Number.isFinite(payload.exp) ||
+      typeof payload.iph !== "string" ||
+      !(payload.sid === null || typeof payload.sid === "string")) {
+    throw invalid();
+  }
+  const nowSeconds = Math.floor(now.getTime() / 1000);
+  if (payload.iat > nowSeconds + 60) throw invalid();
+  if (nowSeconds > payload.exp) {
+    throw scanTokenError("scan_token_expired",
+      "The scan token has expired. Reload the page and run the scan again.");
+  }
+  if (payload.iph !== ipHash) {
+    throw scanTokenError("scan_token_ip_mismatch",
+      "The scan token was issued to a different connection. Reload the page and run the scan again.");
+  }
+  if (payload.sid !== scanId) {
+    throw scanTokenError("scan_token_scan_mismatch",
+      "The scan token belongs to a different scan. Reload the page and run the scan again.");
+  }
+}
+
 async function verifyTurnstile(env, token, request) {
   const secret = cleanSecret(env.TURNSTILE_SECRET);
-  if (!secret) return; // optional: not configured, skip
   if (!token || typeof token !== "string" || token.length > 4096) {
     throw new HttpError(403, "turnstile_required",
       "A Turnstile token is required for Web Scan.");
@@ -666,6 +862,19 @@ async function verifyTurnstile(env, token, request) {
     throw new HttpError(403, "turnstile_failed",
       "Turnstile verification failed. Reload the page and try again.");
   }
+}
+
+/** Returns the scanToken to hand back, or null when Turnstile is off.
+ *  A presented scanToken must validate (no silent fallback to a spent
+ *  Turnstile token); otherwise the Turnstile token is verified once. */
+async function authorizeSearch(env, body, request, ipHash, scanId) {
+  if (!cleanSecret(env.TURNSTILE_SECRET)) return null;
+  if (body.scanToken !== undefined && body.scanToken !== null) {
+    await verifyScanToken(env, body.scanToken, ipHash, scanId);
+  } else {
+    await verifyTurnstile(env, body.turnstileToken, request);
+  }
+  return issueScanToken(env, ipHash, scanId);
 }
 
 // ------------------------------------------------------------ POST /search
@@ -716,10 +925,26 @@ async function handleSearch(request, env, origin) {
     throw new HttpError(503, "search_not_configured",
       "Web Scan is not set up yet: the search provider key is missing on the Worker. Compare, Manual and Academic modes work now.");
   }
-  await verifyTurnstile(env, body.turnstileToken, request);
-
-  const now = new Date();
   const ipHash = await sha256Hex(clientIp(request));
+  // Batch 1: Turnstile verified once. Later batches: scanToken only.
+  // Null when Turnstile is not configured (unchanged behaviour).
+  const scanToken = await authorizeSearch(env, body, request, ipHash, scanId);
+  try {
+    return await runSearchBatch(env, origin,
+      { phrases, scanId, scanUnits, ipHash, scanToken });
+  } catch (error) {
+    // Hand the token back on post-auth errors too (quota / busy retry):
+    // the single-use Turnstile token cannot be presented again.
+    if (scanToken && error instanceof HttpError && !error.scanToken) {
+      error.scanToken = scanToken;
+    }
+    throw error;
+  }
+}
+
+async function runSearchBatch(env, origin,
+    { phrases, scanId, scanUnits, ipHash, scanToken }) {
+  const now = new Date();
   const perPhrase = await Promise.all(phrases.map(async (phrase) => ({
     phrase, cachedResults: await readCachedResults(phrase),
   })));
@@ -743,8 +968,9 @@ async function handleSearch(request, env, origin) {
   let lastFailure = null;
   for (const entry of uncached) {
     try {
-      entry.freshResults = await runSearch(env, entry.phrase);
-      creditsUsed += 1;
+      const outcome = await runSearch(env, entry.phrase);
+      entry.freshResults = outcome.results;
+      creditsUsed += outcome.credits; // 1 per basic search (usage-checked)
       await writeCachedResults(entry.phrase, entry.freshResults);
     } catch (error) {
       lastFailure = error;
@@ -757,6 +983,8 @@ async function handleSearch(request, env, origin) {
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
+  // Negative refund = provider reported more credits than reserved;
+  // settleQuota then adds the difference back onto the monthly counter.
   const refund = creditsNeeded - creditsUsed;
   if (failures.length === uncached.length && uncached.length > 0) {
     await settleQuota(env, refund, now);
@@ -780,6 +1008,7 @@ async function handleSearch(request, env, origin) {
     cached: uncached.length === 0,
     cachedPhrases: phrases.length - uncached.length,
     ...(failures.length ? { failedPhrases: failures } : {}),
+    ...(scanToken ? { scanToken } : {}),
   }, 200, origin);
 }
 

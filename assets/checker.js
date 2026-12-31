@@ -24,6 +24,8 @@
   var compareSources = [];   /* {id,title,url,text} from files */
   var resumeCtx = null;      /* Academic Scan cancel/resume state */
   var last = null;           /* last scan state */
+  var resultsStale = false, manualStale = false; /* previous output
+     kept visible after a newer scan attempt failed (see below) */
 
   /* ---------- Web Scan plan maths (pure; unit-tested) ----------
      Parts are ALWAYS ceil(words / MAX_WORDS) — never Math.round, which
@@ -343,7 +345,7 @@
       $("webStatus").textContent =
         "Web Scan searches the public web with the most distinctive phrases from your " +
         "text, then compares the pages it finds against your full document. It compares " +
-        "search-result excerpts and returned pages, not the whole internet. Free to use " +
+        "page text retrieved from search results, not the whole internet. Free to use " +
         "within available service limits: up to " + DAILY_WEB_UNITS +
         " quota unit(s) per visitor per day (1 unit = up to " + PER_PART_PHRASES +
         " searches) — the estimate for your document is below, before you start.";
@@ -365,11 +367,59 @@
   }
   function hideProgress() { $("progressWrap").hidden = true; }
 
+  /* ---------- previous results after a failed new scan ----------
+     A new scan attempt must never leave an earlier result looking
+     like the outcome of that attempt. Previous output stays visible
+     (so a report can still be read/downloaded) but dimmed, headed
+     "Previous result" and banner-labelled until a scan succeeds. */
+  function staleBanner(section) {
+    var b = section.querySelector(":scope > .staleBanner");
+    if (!b) {
+      b = ACUI.el("div", "notice warn staleBanner");
+      b.setAttribute("role", "status");
+      section.insertBefore(b, section.firstChild);
+    }
+    b.textContent = "Previous result — the latest scan did not complete, " +
+      "so this is NOT a result for the current text or mode. It is kept " +
+      "only so you can still read or download the earlier report.";
+    b.hidden = false;
+    return b;
+  }
+  function markPreviousStale() {
+    var r = $("results"), m = $("manualResults");
+    if (r && !r.hidden) {
+      resultsStale = true;
+      r.classList.add("staleResults");
+      staleBanner(r);
+      var h = r.querySelector("h2");
+      if (h) h.textContent = "Previous result";
+    }
+    if (m && !m.hidden) {
+      manualStale = true;
+      m.classList.add("staleResults");
+      staleBanner(m);
+    }
+  }
+  function clearStale() {
+    resultsStale = false; manualStale = false;
+    [["results", "Result"], ["manualResults", null]].forEach(function (pair) {
+      var s = $(pair[0]);
+      if (!s) return;
+      s.classList.remove("staleResults");
+      var b = s.querySelector(":scope > .staleBanner");
+      if (b) b.hidden = true;
+      if (pair[1]) {
+        var h = s.querySelector("h2");
+        if (h) h.textContent = pair[1];
+      }
+    });
+  }
+
   function readJson(res) {
     return res.json().catch(function () { return {}; }).then(function (data) {
       if (!res.ok) {
         var err = new Error(data.error || ("Request failed (" + res.status + ")."));
-        err.code = data.code; err.status = res.status;
+        err.code = data.code; err.status = res.status; err.scanToken = data.scanToken;
         throw err;
       }
       return data;
@@ -593,6 +643,7 @@
         }).then(function () { record("Wikipedia", true); },
           function (e) {
             if (e.name === "AbortError") throw e;
+            if (e.scanToken) scanToken = e.scanToken;
             record("Wikipedia", false, e);
           });
         var crossref = staggered(250, function () {
@@ -611,6 +662,7 @@
         }).then(function () { record("Crossref", true); },
           function (e) {
             if (e.name === "AbortError") throw e;
+            if (e.scanToken) scanToken = e.scanToken;
             record("Crossref", false, e);
           });
         var openalex = staggered(500, function () {
@@ -629,6 +681,7 @@
         }).then(function () { record("OpenAlex", true); },
           function (e) {
             if (e.name === "AbortError") throw e;
+            if (e.scanToken) scanToken = e.scanToken;
             record("OpenAlex", false, e);
           });
         return Promise.all([wiki, crossref, openalex]).then(function () {
@@ -691,7 +744,7 @@
     var scanId = "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     var batches = [];
     for (var i = 0; i < phrases.length; i += 3) batches.push(phrases.slice(i, i + 3));
-    var allResults = [], failedParts = [], credits = 0, failedSearches = 0;
+    var allResults = [], failedParts = [], credits = 0, failedSearches = 0, scanToken = null;
     var chain = Promise.resolve();
     batches.forEach(function (batch, bi) {
       chain = chain.then(function () {
@@ -704,12 +757,14 @@
             phrases: batch.map(function (p) { return p.phrase; }),
             scanId: scanId, scanUnits: scanUnits
           };
-          if (window.__acTurnstileToken) body.turnstileToken = window.__acTurnstileToken;
+          if (scanToken) body.scanToken = scanToken;
+          else if (window.__acTurnstileToken) body.turnstileToken = window.__acTurnstileToken;
           return fetch(CFG.workerUrl.replace(/\/$/, "") + "/search", {
             method: "POST", signal: signal,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body)
           }).then(readJson).then(function (data) {
+            if (data.scanToken) scanToken = data.scanToken;
             credits += data.creditsUsed || 0;
             (data.results || []).forEach(function (r) { allResults.push(r); });
             failedSearches += (data.failedPhrases || []).length;
@@ -720,6 +775,7 @@
             });
           }).catch(function (e) {
             if (e.name === "AbortError") throw e;
+            if (e.scanToken) scanToken = e.scanToken;
             var busy = e.status === 429 && (e.code === "search_busy" || e.code === "search_failed");
             if (busy && attempt <= 3) {
               var wait = Math.pow(2, attempt) * 1000 + Math.random() * 800;
@@ -757,7 +813,7 @@
             " distinctive phrase(s) spread across the whole document — this is sampling, not full coverage of every sentence. "
           : "Searched the public web with " + phrases.length + " distinctive phrase(s). ") +
           sources.length + " page(s) returned and compared (" + credits + " search credit(s) used; cached phrases are free; " +
-          scanUnits + " daily quota unit(s) used). This compares search-result excerpts and " +
+          scanUnits + " daily quota unit(s) used). This compares retrieved page text and " +
           "returned pages, not the whole internet. Pages search engines have not indexed, " +
           "paywalled pages and books cannot be checked this way." +
           (failedParts.length
@@ -817,6 +873,9 @@
   }
 
   function scan(subsetIdx, isResume) {
+    /* Any earlier result is "previous" from this attempt onwards;
+       it is only un-marked when this scan actually succeeds. */
+    markPreviousStale();
     showError("");
     if (mode === "web" && !CFG.workerUrl) {
       showError("Setup Required: Web Scan is not available on this site yet (the search " +
@@ -1007,6 +1066,7 @@
       });
     }).catch(function (e) {
       if (cancelled || e.name === "AbortError") return; /* cancel handler already reported */
+      markPreviousStale(); /* failed scan: earlier result stays labelled old */
       finish("");
       var msg = e.message;
       if (mode === "web" && (e.status === 429 || e.status === 503))
@@ -1024,6 +1084,7 @@
     if (!resumeCtx || !updateResumeButton()) { $("btnResume").hidden = true; return; }
     if (AC.hash(editor.value) !== resumeCtx.docHash) {
       resumeCtx = null; clearResumeMeta(); $("btnResume").hidden = true;
+      markPreviousStale();
       showError("The text changed since the Academic Scan was paused, so the paused " +
         "progress was discarded rather than mixed with the new text. Run Academic Scan again.");
       return;
@@ -1055,6 +1116,8 @@
   var manualState = { meta: [], page: 0, filter: "all" };
   function renderManual(meta) {
     manualState = { meta: meta, page: 0, filter: "all" };
+    clearStale(); /* this manual result is current; drop any older one */
+    $("results").hidden = true;
     renderManualPage();
     $("manualResults").hidden = false;
     $("manualResults").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1124,6 +1187,7 @@
       nav.append(prev, info, next);
       box.appendChild(nav);
     }
+    if (manualStale) staleBanner(box);
   }
 
   /* ---------- results rendering (XSS-safe: textContent only) ---------- */
@@ -1172,6 +1236,7 @@
   }
   function renderResults() {
     var totals = AC.totals(last.results, Array.from(last.excluded));
+    clearStale(); /* fresh result replaces any labelled-old one */
     $("results").hidden = false;
     $("manualResults").hidden = true;
     $("ringVal").textContent = totals.similarity + "%";

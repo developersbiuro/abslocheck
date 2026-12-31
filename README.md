@@ -58,7 +58,15 @@ Four different kinds of limit — do not confuse them:
    00:00 UTC). Hitting it stops the Worker, it never bills.
 2. **Free API credits** — Tavily Researcher: **1,000 credits/month, no
    card**; one basic search = **1 credit** (advanced = 2, never used
-   here); credits reset on the 1st of the month. At ~6 searches per
+   here); credits reset on the 1st of the month. The Worker requests
+   `include_raw_content:"text"` so each result's `content` is an
+   ≤8,000-char excerpt of the page text centred on the searched phrase
+   (snippet fallback) — Tavily's credits page prices by search depth
+   only and lists no raw-content surcharge, so this still costs
+   1 credit per uncached phrase; `auto_parameters` is pinned off so
+   depth can never silently upgrade to advanced (2 credits), and
+   `include_usage` lets the Worker count Tavily's reported credits.
+   At ~6 searches per
    1,000-word scan that is roughly 150 web scans/month for the whole
    site. The Worker caps itself at 900 credits/month, 10 scans/day
    site-wide and 2 scans/day per visitor, so the free allowance lasts
@@ -153,7 +161,16 @@ To redeploy this version by pasting (no Wrangler needed):
    those defensively, but a clean value is best). Optional:
    `TURNSTILE_SECRET` (only together with a Turnstile site key in
    `assets/config.js`; if the secret is set without the site key, every
-   Web Scan will fail verification).
+   Web Scan will fail verification). Turnstile tokens are single-use
+   but a scan is several batches: the first batch sends
+   `turnstileToken`, the Worker verifies it once and returns a signed
+   `scanToken` (30 min, bound to hashed IP + `scanId`, renewed each
+   batch and included on post-auth errors for busy-retries); later
+   batches send `scanToken` instead. No new setup is needed — the
+   signing key derives from `TURNSTILE_SECRET`. Optional overrides:
+   secret `SCAN_TOKEN_SECRET`, var `SCAN_TOKEN_TTL_SECONDS`
+   (default 1800, clamped 60–3600). With Turnstile off, no token is
+   issued or required and `/search` behaves as before.
 5. Verify: open `https://abslocheck-search.abslorank.workers.dev/health`
    → expect `{"ok":true,"searchConfigured":true,"quotaBackend":"kv",
    "freeOnly":true,...}` (`aiConfigured` only if step 3's AI binding was
@@ -226,6 +243,14 @@ provider response body is never echoed.
   `QUOTA_DO`) missing or erroring; the Worker refused to run unprotected.
 - `search_failed` (502 + `providerStatus`): provider 5xx/timeout/shape
   problem; retry shortly. No results are ever invented.
+- `turnstile_required` / `turnstile_failed` (403): first batch had no
+  (valid) Turnstile token. `scan_token_invalid` / `scan_token_expired`
+  / `scan_token_ip_mismatch` / `scan_token_scan_mismatch` (403): a
+  later batch's `scanToken` was tampered with, older than its TTL,
+  from another connection, or for another `scanId` — reload and rescan.
+  The client must capture `scanToken` from every `/search` response
+  (including errors) and send it on subsequent batches instead of
+  resending the single-use Turnstile token.
 
 ## Deploying the static site from scratch (already live)
 
