@@ -49,9 +49,9 @@
 <button class="btn ghost" type="button" id="btnSample" data-i18n="sample">Try sample</button>
 </div>
 <div class="notice error" id="toolError" hidden role="alert"></div>
-<h2 style="margin-top:1em" data-i18n="result">Result</h2>
+<h2 class="resultHead" data-i18n="result">Result</h2>
 <div class="output" id="output" aria-live="polite"></div>
-<div id="extra" style="margin-top:14px"></div>
+<div id="extra" class="extraOut"></div>
 <div class="toolbar">
 <button class="btn small secondary" type="button" id="btnCopyOut" data-i18n="copy">Copy</button>
 <button class="btn small secondary" type="button" id="btnDownloadOut" data-i18n="download">Download</button>
@@ -72,7 +72,7 @@
 <p>A practical way to use Duplicate Content Checker for Two Web Pages is to run it twice: once before you edit, to see the raw overlap, and once after rewriting, to confirm the shared wording actually dropped. Keep the first result in mind rather than chasing zero — quotations, references, assignment questions and standard phrases legitimately match, and removing them to please a score makes writing worse, not more original. If a match surprises you, open the surrounding sentences in both texts before deciding anything; context separates coincidence, common knowledge and genuine copying far better than a percentage does.</p>
 <ul class="tight"><li>Run the sample first so you know what a result looks like.</li><li>Check the longest matches first; they matter more than scattered short ones.</li><li>Rewrite in your own structure, then re-check — synonym swaps alone rarely help.</li><li>Cite anything you deliberately kept, even if the score is low.</li></ul>
 <h2>Frequently asked questions</h2>
-<details><summary>How much duplication hurts SEO?</summary><p>There is no fixed threshold. If two pages target the same search with mostly the same text, Google typically picks one. Make each page serve a distinct intent.</p></details><details><summary>Why did the URL option not work?</summary><p>Page fetching runs through a small server component that may not be enabled on this site yet. Pasting the text gives the same comparison.</p></details><details><summary>Can I check my page against a competitor&#x27;s?</summary><p>Yes — paste both. Use it to understand overlap, not to copy: matching a competitor word for word is plagiarism and poor SEO.</p></details>
+<details class="faqItem"><summary><span class="faqQ">How much duplication hurts SEO?</span></summary><p>There is no fixed threshold. If two pages target the same search with mostly the same text, Google typically picks one. Make each page serve a distinct intent.</p></details><details class="faqItem"><summary><span class="faqQ">Why did the URL option not work?</span></summary><p>Page fetching runs through a small server component that may not be enabled on this site yet. Pasting the text gives the same comparison.</p></details><details class="faqItem"><summary><span class="faqQ">Can I check my page against a competitor&#x27;s?</span></summary><p>Yes — paste both. Use it to understand overlap, not to copy: matching a competitor word for word is plagiarism and poor SEO.</p></details>
 </section>
 <section>
 <h2>Related tools</h2>
@@ -82,10 +82,10 @@
 </div></main>
 <footer class="site"><div class="wrap">
 <div class="footGrid">
-<div>
+<div class="footBrand">
 <a class="logo" href="../index.html"><svg width="38" height="38" viewBox="0 0 48 48" role="img" aria-label="AbsloCheck logo"><rect x="2" y="2" width="44" height="44" rx="9" fill="#14532d"/><path d="M15 10h13l7 7v21H15z" fill="#faf8f2"/><path d="M28 10v7h7" fill="#cfd8c9"/><path d="M19 19h10M19 24h10" stroke="#9db3a4" stroke-width="2.4" stroke-linecap="round"/><path d="M19.5 31.5l3.2 3.2 6-6.4" fill="none" stroke="#14532d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span data-site-name>AbsloCheck</span></span></a>
-<p style="color:var(--muted);font-size:.93rem;margin-top:10px">Free plagiarism checking and writing tools for students, teachers and writers. No sign-up, no paid plans. English and Urdu supported.</p>
-<p style="font-size:.93rem">A sister site of <a href="https://pix.abslorank.top">AbsloPix</a> (image &amp; PDF tools) and <a href="https://vid.abslorank.top">AbsloVid</a> (video tools), by <a href="https://abslorank.top/">ABSLORANK</a>.</p>
+<p class="footAbout">Free plagiarism checking and writing tools for students, teachers and writers. No sign-up, no paid plans. English and Urdu supported.</p>
+<p class="footSisters">A sister site of <a href="https://pix.abslorank.top">AbsloPix</a> (image &amp; PDF tools) and <a href="https://vid.abslorank.top">AbsloVid</a> (video tools), by <a href="https://abslorank.top/">ABSLORANK</a>.</p>
 </div>
 <div><h3>Popular tools</h3><ul class="footTools"><li><a href="../tools/text-compare.html">Text Compare</a></li><li><a href="../tools/multi-file-compare.html">Multi-File Compare</a></li><li><a href="../tools/self-plagiarism-checker.html">Self-Plagiarism Checker</a></li><li><a href="../tools/duplicate-sentence-finder.html">Duplicate Sentence &amp; Repeated Phrase Finder</a></li><li><a href="../tools/duplicate-content-checker.html">Duplicate Content Checker for Two Web Pages</a></li><li><a href="../tools/citation-generator.html">Citation Generator (APA, MLA, Chicago, Harvard, IEEE)</a></li><li><a href="../tools/doi-isbn-lookup.html">DOI / ISBN Lookup</a></li><li><a href="../tools/bibliography-builder.html">Bibliography Builder</a></li></ul></div>
 <div><h3>Site</h3><ul>
@@ -115,6 +115,7 @@
 <script src="../assets/config.js"></script>
 <script src="../assets/core.js"></script>
 <script src="../assets/app.js"></script>
+<script src="../assets/polish.js"></script>
 <script src="../assets/tools.js"></script>
 </body>
 </html>

@@ -49,9 +49,9 @@
 <button class="btn ghost" type="button" id="btnSample" data-i18n="sample">Try sample</button>
 </div>
 <div class="notice error" id="toolError" hidden role="alert"></div>
-<h2 style="margin-top:1em" data-i18n="result">Result</h2>
+<h2 class="resultHead" data-i18n="result">Result</h2>
 <div class="output" id="output" aria-live="polite"></div>
-<div id="extra" style="margin-top:14px"></div>
+<div id="extra" class="extraOut"></div>
 <div class="toolbar">
 <button class="btn small secondary" type="button" id="btnCopyOut" data-i18n="copy">Copy</button>
 <button class="btn small secondary" type="button" id="btnDownloadOut" data-i18n="download">Download</button>
@@ -72,7 +72,7 @@
 <p>Students lose marks on references more often for inconsistency than for choosing the wrong style. Whatever Citation Generator (APA, MLA, Chicago, Harvard, IEEE) produces, keep one style through the whole document, keep author names in the same format, and make sure every in-text citation has a matching entry in the list — and the reverse. If your university publishes its own guide, that guide wins over any generator, including this one; use the output as a fast first draft and spend the saved time checking details like year, volume and page range against the original source.</p>
 <ul class="tight"><li>Copy details from the source itself, not from another bibliography.</li><li>One style per document, from first page to last.</li><li>Check that every in-text citation appears in the reference list.</li><li>Prefer DOIs and stable URLs over search-result links.</li></ul>
 <h2>Frequently asked questions</h2>
-<details><summary>Which style should I use?</summary><p>Whatever your institution or journal specifies. APA is common in social sciences, MLA in humanities, IEEE in engineering, Chicago in history and publishing.</p></details><details><summary>What if there is no author?</summary><p>Leave it blank; the reference starts with the title, which most styles accept for web pages.</p></details><details><summary>DOI or URL — which is better?</summary><p>Prefer the DOI for journal articles; it is permanent. The generator uses the DOI link when both are given.</p></details>
+<details class="faqItem"><summary><span class="faqQ">Which style should I use?</span></summary><p>Whatever your institution or journal specifies. APA is common in social sciences, MLA in humanities, IEEE in engineering, Chicago in history and publishing.</p></details><details class="faqItem"><summary><span class="faqQ">What if there is no author?</span></summary><p>Leave it blank; the reference starts with the title, which most styles accept for web pages.</p></details><details class="faqItem"><summary><span class="faqQ">DOI or URL — which is better?</span></summary><p>Prefer the DOI for journal articles; it is permanent. The generator uses the DOI link when both are given.</p></details>
 </section>
 <section>
 <h2>Related tools</h2>
@@ -82,10 +82,10 @@
 </div></main>
 <footer class="site"><div class="wrap">
 <div class="footGrid">
-<div>
+<div class="footBrand">
 <a class="logo" href="../index.html"><svg width="38" height="38" viewBox="0 0 48 48" role="img" aria-label="AbsloCheck logo"><rect x="2" y="2" width="44" height="44" rx="9" fill="#14532d"/><path d="M15 10h13l7 7v21H15z" fill="#faf8f2"/><path d="M28 10v7h7" fill="#cfd8c9"/><path d="M19 19h10M19 24h10" stroke="#9db3a4" stroke-width="2.4" stroke-linecap="round"/><path d="M19.5 31.5l3.2 3.2 6-6.4" fill="none" stroke="#14532d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span data-site-name>AbsloCheck</span></span></a>
-<p style="color:var(--muted);font-size:.93rem;margin-top:10px">Free plagiarism checking and writing tools for students, teachers and writers. No sign-up, no paid plans. English and Urdu supported.</p>
-<p style="font-size:.93rem">A sister site of <a href="https://pix.abslorank.top">AbsloPix</a> (image &amp; PDF tools) and <a href="https://vid.abslorank.top">AbsloVid</a> (video tools), by <a href="https://abslorank.top/">ABSLORANK</a>.</p>
+<p class="footAbout">Free plagiarism checking and writing tools for students, teachers and writers. No sign-up, no paid plans. English and Urdu supported.</p>
+<p class="footSisters">A sister site of <a href="https://pix.abslorank.top">AbsloPix</a> (image &amp; PDF tools) and <a href="https://vid.abslorank.top">AbsloVid</a> (video tools), by <a href="https://abslorank.top/">ABSLORANK</a>.</p>
 </div>
 <div><h3>Popular tools</h3><ul class="footTools"><li><a href="../tools/text-compare.html">Text Compare</a></li><li><a href="../tools/multi-file-compare.html">Multi-File Compare</a></li><li><a href="../tools/self-plagiarism-checker.html">Self-Plagiarism Checker</a></li><li><a href="../tools/duplicate-sentence-finder.html">Duplicate Sentence &amp; Repeated Phrase Finder</a></li><li><a href="../tools/duplicate-content-checker.html">Duplicate Content Checker for Two Web Pages</a></li><li><a href="../tools/citation-generator.html">Citation Generator (APA, MLA, Chicago, Harvard, IEEE)</a></li><li><a href="../tools/doi-isbn-lookup.html">DOI / ISBN Lookup</a></li><li><a href="../tools/bibliography-builder.html">Bibliography Builder</a></li></ul></div>
 <div><h3>Site</h3><ul>
@@ -115,6 +115,7 @@
 <script src="../assets/config.js"></script>
 <script src="../assets/core.js"></script>
 <script src="../assets/app.js"></script>
+<script src="../assets/polish.js"></script>
 <script src="../assets/tools.js"></script>
 </body>
 </html>
