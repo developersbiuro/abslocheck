@@ -81,9 +81,12 @@ header.site{border-bottom:1px solid var(--line);background:var(--paper);
 header.site.scrolled{box-shadow:0 4px 18px rgba(28,36,32,.10)}
 .bar{display:flex;align-items:center;gap:8px;min-height:60px;flex-wrap:wrap;padding-top:6px;padding-bottom:6px}
 .logo{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);font-family:var(--serif);
-  font-weight:700;font-size:1.32rem;letter-spacing:.2px;margin-right:auto;min-height:48px;min-width:0}
-.logo svg{flex:none}
-.logo small{display:block;font-family:var(--sans);font-weight:500;font-size:.75rem;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+  font-weight:700;font-size:1.32rem;line-height:1.12;letter-spacing:.2px;margin-right:auto;min-height:48px;min-width:0}
+/* Icon square is exactly as tall as the two text lines beside it
+   (wordmark + tagline); line-heights above/below keep them equal. */
+.logo svg{flex:none;width:42px;height:42px}
+.logo>span{display:flex;flex-direction:column;justify-content:center}
+.logo small{display:block;font-family:var(--sans);font-weight:500;font-size:.75rem;line-height:1.25;margin-top:3px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
 nav.main{display:flex;gap:2px;flex-wrap:wrap}
 nav.main a{color:var(--ink-soft);text-decoration:none;padding:9px 13px;border-radius:99px;font-size:.95rem;font-weight:550;min-height:44px;display:inline-flex;align-items:center;transition:background .15s,color .15s}
 nav.main a:hover{background:var(--paper-2);color:var(--ink)}
@@ -382,9 +385,9 @@ body.ads-on .adSlot{display:block;min-height:100px;margin:22px auto;max-width:72
   .modePanel{padding:15px 14px}
   .docView{padding:16px 14px;font-size:1.02rem}
   #editor{min-height:220px;padding:14px}
-  .logo{font-size:1.18rem;gap:8px}
-  .logo svg{width:34px;height:34px}
-  .logo small{display:none}
+  .logo{font-size:1.08rem;gap:6px}
+  .logo svg{width:33px;height:33px}
+  .logo small{font-size:.56rem;letter-spacing:.02em;margin-top:2px}
   .bar{gap:6px;min-height:56px}
   .iconbtn{padding:6px 9px}
   .scoreRow{gap:16px}
@@ -401,8 +404,9 @@ body.ads-on .adSlot{display:block;min-height:100px;margin:22px auto;max-width:72
   /* Keep logo + Urdu/English + theme + menu on one row even at
      320px with the wider "English" label (was wrapping to 104px). */
   .bar{gap:4px}
-  .logo{font-size:1.08rem;gap:6px}
+  .logo{font-size:1rem;gap:6px}
   .logo svg{width:30px;height:30px}
+  .logo small{font-size:.52rem;letter-spacing:.01em}
   .iconbtn{padding:6px 7px}
   .navToggle{min-width:44px;min-height:44px;padding:9px}
   .card,#checker,.modePanel{padding-left:12px;padding-right:12px}
@@ -410,6 +414,13 @@ body.ads-on .adSlot{display:block;min-height:100px;margin:22px auto;max-width:72
   .modeTabs button{flex-basis:min(68vw,200px)}
   .scoreRow{justify-content:center;text-align:left}
   .scoreFacts{flex-basis:100%}
+}
+@media(max-width:340px){
+  .bar{gap:3px}
+  .logo{gap:5px}
+  .logo small{display:none}
+  .iconbtn{padding:6px 5px;min-width:40px}
+  .navToggle{min-width:42px;padding:9px 8px}
 }
 
 /* ---- premium polish components (template classes from build.py) ---- */
