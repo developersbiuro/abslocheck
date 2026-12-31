@@ -8,6 +8,7 @@
    small text); #5C675E is 5.56:1 / 5.14:1. Close-match line darkened
    from #9A7B00 (3.8:1) to #7A6200 (5.53:1) for its text labels. */
 :root{
+  color-scheme:light;
   --paper:#faf8f2; --paper-2:#f3efe4; --card:#fffdf8;
   --ink:#1c2420; --ink-soft:#46524b; --muted:#5c675e;
   --line:#ddd6c4; --line-soft:#e9e3d3;
@@ -26,6 +27,7 @@
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 html[data-theme="dark"]{
+  color-scheme:dark;
   /* Deep charcoal-green, not an inversion: bg darkest, secondary a
      step up, cards lightest; soft off-white ink; green kept as an
      accent. Pairs verified AA (see polish notes): ink/card 14.1:1,

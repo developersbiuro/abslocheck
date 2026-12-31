@@ -23,13 +23,17 @@
   }
 
   /* ---- theme ---- */
+  /* Default is light on first visit (theme-init.js sets it before
+     paint, ignoring the device setting). Only a saved toggle choice
+     selects dark, and it is remembered on return visits. */
   function initTheme() {
     var saved = null;
     try { saved = localStorage.getItem("ac-theme"); } catch (e) {}
-    if (saved === "dark" || (!saved && window.matchMedia &&
-        window.matchMedia("(prefers-color-scheme: dark)").matches))
-      document.documentElement.setAttribute("data-theme", "dark");
+    document.documentElement.setAttribute("data-theme",
+      saved === "dark" ? "dark" : "light");
     document.querySelectorAll("[data-theme-toggle]").forEach(function (btn) {
+      btn.setAttribute("aria-label", saved === "dark" ?
+        "Switch to light mode" : "Switch to dark mode");
       btn.addEventListener("click", function () {
         var dark = document.documentElement.getAttribute("data-theme") === "dark";
         document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
